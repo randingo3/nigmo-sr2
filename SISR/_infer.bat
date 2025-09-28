@@ -1,0 +1,1 @@
+python infer_sisr_gan.py --ckpt "models/dbpromoimages-v3-27k_GD.pt" --batch 15 --channels_last --out_ext webp --webp_quality 95 --async_save
