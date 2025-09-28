@@ -1,0 +1,415 @@
+# train_vsr_gan.py
+import os, time, argparse, math, shutil
+from datetime import datetime
+from typing import List, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+
+from vsr_model import VSRNet
+from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss
+from vsr_discriminator import PatchDiscriminator
+from gan_losses import d_hinge, g_hinge, feature_matching
+from metrics import psnr, ssim
+from lpips_metric import LPIPSWrapper  # optional; use --lpips
+
+import torchvision.utils as vutils
+
+def _extract_g_state(obj):
+    if isinstance(obj, dict):
+        for k in ("G","generator","model","state_dict"):
+            if isinstance(obj.get(k), dict):
+                return obj[k]
+        if obj and all(isinstance(v, torch.Tensor) for v in obj.values()):
+            return obj
+    raise ValueError("No generator state_dict found.")
+
+def _strip_module(sd):
+    return { (k[7:] if k.startswith("module.") else k): v
+             for k, v in sd.items() if isinstance(v, torch.Tensor) }
+
+def _looks_like_vsr(sd_keys):
+    pfx = ("feat.", "trunk.", "ups.", "tail.")
+    return any(k.startswith(pfx) for k in sd_keys)
+
+def _looks_like_sisr(sd_keys):
+    return any(k.startswith("head.") for k in sd_keys) and any(k.startswith("tail.") for k in sd_keys)
+
+def load_sisr_into_vsr(G, path, device):
+    """Lean SISR→VSR loader: head->feat.0, body->trunk, upsample->ups, tail->tail."""
+    obj = torch.load(path, map_location=device)
+    sisr = _strip_module(_extract_g_state(obj))
+    gsd  = G.state_dict()
+    mapped = {}
+
+    # head -> feat.0
+    for name in ("weight","bias"):
+        sk, dk = f"head.{name}", f"feat.0.{name}"
+        if sk in sisr and dk in gsd and sisr[sk].shape == gsd[dk].shape:
+            mapped[dk] = sisr[sk]
+
+    # body[i] -> trunk[i] (two convs: 0 and 2)
+    i = 0
+    while f"trunk.{i}.body.0.weight" in gsd and f"body.{i}.body.0.weight" in sisr:
+        for a in ("0","2"):
+            skw, skb = f"body.{i}.body.{a}.weight", f"body.{i}.body.{a}.bias"
+            dkw, dkb = f"trunk.{i}.body.{a}.weight", f"trunk.{i}.body.{a}.bias"
+            if skw in sisr and dkw in gsd and sisr[skw].shape == gsd[dkw].shape: mapped[dkw] = sisr[skw]
+            if skb in sisr and dkb in gsd and sisr[skb].shape == gsd[dkb].shape: mapped[dkb] = sisr[skb]
+        i += 1
+
+    # tail.0.* (upsampler convs) -> ups.*
+    src_up = sorted([k for k in sisr if k.startswith("tail.0.") and k.endswith(".weight")],
+                    key=lambda k: int(k.split(".")[2]))
+    dst_up = sorted([k for k in gsd  if k.startswith("ups.")     and k.endswith(".weight")],
+                    key=lambda k: int(k.split(".")[1]))
+    for sk, dk in zip(src_up, dst_up):
+        if sisr[sk].shape == gsd[dk].shape:
+            mapped[dk] = sisr[sk]
+            bsk, bdk = sk.replace(".weight",".bias"), dk.replace(".weight",".bias")
+            if bsk in sisr and bdk in gsd and sisr[bsk].shape == gsd[bdk].shape:
+                mapped[bdk] = sisr[bsk]
+
+    # tail.1.* (final conv) -> tail.*
+    for name in ("weight","bias"):
+        sk, dk = f"tail.1.{name}", f"tail.{name}"
+        if sk in sisr and dk in gsd and sisr[sk].shape == gsd[dk].shape:
+            mapped[dk] = sisr[sk]
+
+    missing, unexpected = G.load_state_dict(mapped, strict=False)
+    print(f"[SISR→VSR] copied {len(mapped)} tensors | missing={len(missing)} | unexpected={len(unexpected)}")
+
+def load_pretrained_G_flex(G, path, device):
+    obj = torch.load(path, map_location=device)
+    sd  = _strip_module(_extract_g_state(obj))
+    keys = sd.keys()
+    if _looks_like_vsr(keys):
+        inc = G.load_state_dict(sd, strict=False)
+        print(f"[pretrained][VSR] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+    elif _looks_like_sisr(keys):
+        load_sisr_into_vsr(G, path, device)
+        print(f"[pretrained][SISR→VSR] mapped from {os.path.basename(path)}")
+    else:
+        inc = G.load_state_dict(sd, strict=False)
+        print(f"[pretrained][raw] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+
+def load_pretrained_D_only(D, path, device):
+    obj = torch.load(path, map_location=device)
+    if isinstance(obj, dict) and isinstance(obj.get("D"), dict):
+        sd = _strip_module(obj["D"])
+        inc = D.load_state_dict(sd, strict=False)
+        print(f"[pretrained][D] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+    else:
+        print("[pretrained][D] no 'D' found; skipped.")
+
+def _center_crop_seq(lr_seq, hr_seq, hr_crop, scale):
+    """
+    lr_seq, hr_seq: lists of tensors [B,3,H,W]
+    hr_crop: size on HR. lr_crop derived = hr_crop//scale
+    Returns cropped copies (no grads).
+    """
+    if hr_crop <= 0:
+        return lr_seq, hr_seq
+    lr_crop = max(1, hr_crop // scale)
+
+    B, C, Hlr, Wlr = lr_seq[0].shape
+    Hhr, Whr = hr_seq[0].shape[-2:]
+
+    # clamp to valid multiples
+    lr_crop = min(lr_crop, Hlr, Wlr)
+    hr_crop = min(hr_crop, Hhr, Whr)
+    # re-sync multiple
+    hr_crop = (lr_crop * scale)
+
+    y0_lr = max(0, (Hlr - lr_crop)//2)
+    x0_lr = max(0, (Wlr - lr_crop)//2)
+    y0_hr = y0_lr * scale
+    x0_hr = x0_lr * scale
+
+    lr_seq_c = [x[..., y0_lr:y0_lr+lr_crop, x0_lr:x0_lr+lr_crop].contiguous() for x in lr_seq]
+    hr_seq_c = [x[..., y0_hr:y0_hr+hr_crop, x0_hr:x0_hr+hr_crop].contiguous() for x in hr_seq]
+    return lr_seq_c, hr_seq_c
+
+def _save_triplets_seq(lr_seq, sr_seq, hr_seq, out_dir, seq_name, step, scale, max_save=300):
+    """
+    lr_seq, sr_seq, hr_seq: lists of tensors [B,3,H,W] for each frame in a sequence (same B)
+    Save up to max_save frames for the first batch only.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    B = lr_seq[0].size(0)
+    save_b = min(B, 1)  # save only the first item in the batch to keep grids compact
+    T = len(lr_seq)
+    idxs = list(range(min(T, max_save)))
+    for t in idxs:
+        lr_t = lr_seq[t][:save_b]
+        sr_t = sr_seq[t][:save_b].clamp(0,1)
+        hr_t = hr_seq[t][:save_b]
+        if scale == 1:
+            lr_up = lr_t
+        else:
+            lr_up = F.interpolate(lr_t, size=hr_t.shape[-2:], mode='bicubic', align_corners=False)
+        row = torch.cat([lr_up, sr_t, hr_t], dim=-1)
+        vutils.save_image(row, os.path.join(out_dir, f"{seq_name}_step{step:06d}_t{t:04d}.png"))
+
+@torch.no_grad()
+def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, lpips_metric=None, T=5, val_crop=0):
+    model.eval()
+    p_list, s_list, l_list = [], [], []
+    for batch in val_loader:
+        lr_seq, hr_seq, seq_name, frame_idxs = batch
+        lr_seq = [x.to(device) for x in lr_seq]
+        hr_seq = [x.to(device) for x in hr_seq]
+        if val_crop and val_crop > 0:
+            lr_seq, hr_seq = _center_crop_seq(lr_seq, hr_seq, val_crop, scale)
+        sr_seq = model.infer_sequence(lr_seq, T=T)
+        seq_psnr = [psnr(sr_seq[i], hr_seq[i]).item() for i in range(len(sr_seq))]
+        seq_ssim = [ssim(sr_seq[i], hr_seq[i]).item() for i in range(len(sr_seq))]
+        p_list.append(sum(seq_psnr)/len(seq_psnr))
+        s_list.append(sum(seq_ssim)/len(seq_ssim))
+        if lpips_metric is not None:
+            lp = torch.stack([lpips_metric(sr_seq[i].clamp(0,1), hr_seq[i]).mean()
+                              for i in range(len(sr_seq))]).mean().item()
+            l_list.append(lp)
+        if (save_root is not None) and (step is not None):
+            out_dir = os.path.join(save_root, seq_name[0])
+            _save_triplets_seq(lr_seq, sr_seq, hr_seq, out_dir, seq_name[0], step, scale)
+            save_root = None  # only first seq to limit I/O
+    model.train()
+    psnr_avg = sum(p_list)/len(p_list) if p_list else 0.0
+    ssim_avg = sum(s_list)/len(s_list) if s_list else 0.0
+    lpips_avg = (sum(l_list)/len(l_list)) if l_list else None
+    return psnr_avg, ssim_avg, lpips_avg
+
+def save_ckpt(state, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    torch.save(state, path)
+
+def ramp(weight, step, warmup):
+    if warmup <= 0: return weight
+    return weight * min(1.0, step / float(warmup))
+
+def rename_old_expfolder(exp_name):
+    folder_name = f"checkpoints/{exp_name}"
+    if os.path.isdir(folder_name):
+        print(folder_name+" detected as existing folder")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        archived_name = f"{folder_name}_archived_{timestamp}"
+        shutil.move(folder_name, archived_name)
+        print(folder_name+" has been renamed to "+archived_name)
+
+def main():
+    ap = argparse.ArgumentParser()
+    # data
+    ap.add_argument("--data_root", type=str, default="data")
+    ap.add_argument("--dataset", type=str, required=True, help="dataset name under data/, e.g., datasetname")
+    ap.add_argument('--scale', type=int, default=2)
+    ap.add_argument('--hr_crop', type=int, default=128)
+    ap.add_argument('--seq_len', type=int, default=None)
+    ap.add_argument('--T', type=int, default=5)
+    ap.add_argument('--color_aug', action='store_true')
+
+    # training
+    ap.add_argument('--batch', type=int, default=4)
+    ap.add_argument('--steps', type=int, default=200000)
+    ap.add_argument('--val_every', type=int, default=2000)
+    ap.add_argument('--print_every', type=int, default=100)
+    ap.add_argument('--num_workers', type=int, default=4)
+    ap.add_argument('--amp', action='store_true')
+    ap.add_argument('--grad_clip', type=float, default=1.0)
+
+    # generator arch
+    ap.add_argument('--n_feats', type=int, default=64)
+    ap.add_argument('--n_resblocks', type=int, default=115)
+    ap.add_argument('--align_feats', type=int, default=64)
+    ap.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only'])
+
+    # opt
+    ap.add_argument('--lr_G', type=float, default=1e-4)
+    ap.add_argument('--lr_D', type=float, default=1e-4)
+    ap.add_argument('--wd', type=float, default=1e-4)
+
+    # losses
+    ap.add_argument('--l_pix', type=float, default=0.5)
+    ap.add_argument('--l_grad', type=float, default=0.05)
+    ap.add_argument('--l_freq', type=float, default=0.05)
+    ap.add_argument('--l_perc', type=float, default=0.10)
+    ap.add_argument('--freq_cutoff', type=float, default=0.20)
+    ap.add_argument('--l_temp', type=float, default=0.1)
+
+    # GAN
+    ap.add_argument('--adv_weight', type=float, default=1e-3)
+    ap.add_argument('--fm_weight', type=float, default=10.0)
+    ap.add_argument('--adv_warmup', type=int, default=3000)
+    ap.add_argument('--D_base', type=int, default=64)
+    ap.add_argument('--D_layers', type=int, default=4)
+
+    # ckpt / resume
+    ap.add_argument('--pretrained', type=str, default=None)
+    ap.add_argument("--load_pretrained_D", action="store_true", help="If set, also load D weights from the pretrained checkpoint (no opt/sched).")
+    ap.add_argument('--resume', type=str, default=None)
+    ap.add_argument('--exp_name', type=str, default='vsr_gan_exp')
+
+    # val viz
+    ap.add_argument('--val_save_dir', type=str, default='val_vis_vsr')
+    ap.add_argument('--val_save_every', type=int, default=2000)
+    ap.add_argument('--val_max_save', type=int, default=24)
+    ap.add_argument("--val_crop", type=int, default=0, help="HR crop size for validation; 0 = full frame")
+    ap.add_argument('--lpips', action='store_true')
+
+    args = ap.parse_args()
+
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    scaler_G = torch.cuda.amp.GradScaler(enabled=args.amp)
+    scaler_D = torch.cuda.amp.GradScaler(enabled=args.amp)
+
+    from vsr_data_paired import PairedVSRSeqDataset, ValVSRSequenceLoader
+    train_hr_root = f"{args.data_root}/{args.dataset}/HR"
+    train_lr_root = f"{args.data_root}/{args.dataset}/LR"
+    val_hr_root = f"{args.data_root}/{args.dataset}/valHR"
+    val_lr_root = f"{args.data_root}/{args.dataset}/valLR"
+
+    train_ds = PairedVSRSeqDataset(
+        train_lr_root,
+        train_hr_root,
+        scale=args.scale,
+        hr_crop=args.hr_crop,
+        T=args.T,
+        color_aug=args.color_aug)
+    val_ds = ValVSRSequenceLoader(
+        val_lr_root,
+        val_hr_root,
+        scale=args.scale,
+        seq_len=args.seq_len)
+
+    train_dl = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+    val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
+
+    G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T).to(device)
+    D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+
+    recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc, pixel_mode='l1', freq_cutoff=args.freq_cutoff).to(device)
+    temp_loss = TemporalWarpConsistencyLoss(scale=args.scale).to(device)
+
+    opt_G = torch.optim.AdamW(G.parameters(), lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
+    opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
+    sched_G = torch.optim.lr_scheduler.CosineAnnealingLR(opt_G, T_max=args.steps)
+    sched_D = torch.optim.lr_scheduler.CosineAnnealingLR(opt_D, T_max=args.steps)
+
+    lpips_metric = LPIPSWrapper(device=device) if args.lpips else None
+
+    # Resume or Pretrain
+    start_step = 0
+    best_psnr = -1e9
+    if args.resume and os.path.isfile(args.resume):
+        ckpt = torch.load(args.resume, map_location=device)
+        G.load_state_dict(ckpt['G'])
+        D.load_state_dict(ckpt['D'])
+        opt_G.load_state_dict(ckpt['opt_G'])
+        opt_D.load_state_dict(ckpt['opt_D'])
+        sched_G.load_state_dict(ckpt['sched_G'])
+        sched_D.load_state_dict(ckpt['sched_D'])
+        if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
+        if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
+        start_step = int(ckpt.get('step', 0))
+        best_psnr = float(ckpt.get('val_psnr', -1e9))
+        print(f'Resumed @ step {start_step}')
+    else:
+        if args.pretrained:
+            load_pretrained_G_flex(G, args.pretrained, device)
+            if args.load_pretrained_D:
+                load_pretrained_D_only(D, args.pretrained, device)
+
+    rename_old_expfolder(args.exp_name)
+    os.makedirs(f'checkpoints/{args.exp_name}', exist_ok=True)
+    t0 = time.time()
+    G.train(); D.train()
+    train_iter = iter(train_dl)
+
+    for step in range(start_step+1, args.steps+1):
+        try:
+            lr_stack, hr_center = next(train_iter)  # lr_stack: list[T] of [B,3,Hlr,Wlr]
+        except StopIteration:
+            train_iter = iter(train_dl)
+            lr_stack, hr_center = next(train_iter)
+
+        lr_stack = [x.to(device, non_blocking=True) for x in lr_stack]
+        hr_center = hr_center.to(device, non_blocking=True)
+
+        # Train D
+        opt_D.zero_grad(set_to_none=True)
+        with torch.cuda.amp.autocast(enabled=args.amp):
+            sr_center = G(lr_stack)
+            real_logits, real_feats = D(hr_center, return_feats=True)
+            fake_logits, fake_feats = D(sr_center.detach(), return_feats=True)
+            loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
+        scaler_D.scale(loss_D).backward()
+        scaler_D.unscale_(opt_D)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
+        scaler_D.step(opt_D)
+        scaler_D.update()
+
+        # Train G
+        opt_G.zero_grad(set_to_none=True)
+        with torch.cuda.amp.autocast(enabled=args.amp):
+            # center SR
+            sr_center, _ = G(lr_stack, return_aux=True)
+            # prev/next SRs for temporal loss
+            if len(lr_stack) >= 3:
+                prev_window = [lr_stack[0]] + lr_stack[:-1]
+                next_window = lr_stack[1:] + [lr_stack[-1]]
+                sr_prev = G(prev_window)
+                sr_next = G(next_window)
+            else:
+                sr_prev = None; sr_next = None
+            # losses
+            rec = recon_loss(sr_center.clamp(0,1), hr_center)
+            if args.l_temp > 0 and len(lr_stack) >= 3:
+                lr_prev = lr_stack[len(lr_stack)//2 - 1]
+                lr_next = lr_stack[len(lr_stack)//2 + 1]
+                temp = temp_loss(sr_center, sr_prev, sr_next, lr_prev, lr_next)
+            else:
+                temp = torch.tensor(0.0, device=device)
+            fake_logits, fake_feats = D(sr_center, return_feats=True)
+            adv_w = ramp(args.adv_weight, step, args.adv_warmup)
+            fm = feature_matching(real_feats, fake_feats) * args.fm_weight
+            adv = g_hinge(fake_logits.mean(dim=(2,3))) * adv_w
+            loss_G = rec + temp * args.l_temp + fm + adv
+
+        scaler_G.scale(loss_G).backward()
+        scaler_G.unscale_(opt_G)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(G.parameters(), args.grad_clip)
+        scaler_G.step(opt_G)
+        scaler_G.update()
+
+        sched_G.step(); sched_D.step()
+
+        if step % args.print_every == 0:
+            dt = time.time() - t0
+            print(f"[{step:6d}/{args.steps}] rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.4f} | lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
+            t0 = time.time()
+
+        if step % args.val_every == 0:
+            args.val_save_dir = f"checkpoints/{args.exp_name}/val_vis_vsr"
+            if (args.val_save_dir is not None) and (step % args.val_save_every == 0):
+                os.makedirs(args.val_save_dir, exist_ok=True)
+            v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=args.val_save_dir, step=step, scale=args.scale, lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop)
+            msg = f"[VAL] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
+            if v_lpips is not None: msg += f" | LPIPS {v_lpips:.4f}"
+            print(msg)
+            ckpt_path = f"checkpoints/{args.exp_name}/vsr_ckpt_step{step:07d}.pt"
+            save_ckpt({
+                'G': G.state_dict(), 'D': D.state_dict(),
+                'opt_G': opt_G.state_dict(), 'opt_D': opt_D.state_dict(),
+                'sched_G': sched_G.state_dict(), 'sched_D': sched_D.state_dict(),
+                'scaler_G': scaler_G.state_dict(), 'scaler_D': scaler_D.state_dict(),
+                'step': step, 'val_psnr': v_psnr, 'val_ssim': v_ssim
+            }, ckpt_path)
+
+    torch.save({'model': G.state_dict()}, f"checkpoints/{args.exp_name}/vsr_G_final.pt")
+
+if __name__ == '__main__':
+    main()
