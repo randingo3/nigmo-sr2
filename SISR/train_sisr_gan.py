@@ -1,4 +1,3 @@
-#test
 # train_sisr_gan.py
 import os, time, argparse
 import torch
@@ -298,3 +297,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
