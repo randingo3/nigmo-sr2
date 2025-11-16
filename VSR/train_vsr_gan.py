@@ -10,6 +10,7 @@ from torch.utils.data import DataLoader
 
 from vsr_model import VSRNet
 from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss
+from vsr_losses import YCbCrWeightedLoss, LabSmoothL1Loss, PerceptualLossY
 from vsr_discriminator import PatchDiscriminator
 from gan_losses import d_hinge, g_hinge, feature_matching
 from metrics import psnr, ssim
@@ -237,6 +238,13 @@ def main():
     ap.add_argument('--l_perc', type=float, default=0.10)
     ap.add_argument('--freq_cutoff', type=float, default=0.20)
     ap.add_argument('--l_temp', type=float, default=0.1)
+    # Chroma losses
+    ap.add_argument("--use_chroma_loss", action="store_true", help="Add YCbCr-weighted color loss")
+    ap.add_argument("--w_y", type=float, default=0.4, help="Weight for Y in YCbCr loss")
+    ap.add_argument("--w_cbcr", type=float, default=0.8, help="Weight for Cb/Cr in YCbCr loss")
+
+    ap.add_argument("--l_lab", type=float, default=0.0, help="Weight for Lab SmoothL1 loss (stable ΔE alternative)")
+    ap.add_argument("--perc_on_y", action="store_true", help="Apply perceptual loss on Y only (wraps VGG)")
 
     # GAN
     ap.add_argument('--adv_weight', type=float, default=1e-3)
@@ -291,6 +299,12 @@ def main():
 
     recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc, pixel_mode='l1', freq_cutoff=args.freq_cutoff).to(device)
     temp_loss = TemporalWarpConsistencyLoss(scale=args.scale).to(device)
+    # Optional: run VGG on Y-only
+    if args.perc_on_y and recon_loss.l_perc > 0:
+        recon_loss.perc = PerceptualLossY(recon_loss.perc).to(device)
+
+    chroma_loss = YCbCrWeightedLoss(w_y=args.w_y, w_cbcr=args.w_cbcr).to(device) if args.use_chroma_loss else None
+    lab_loss = LabSmoothL1Loss().to(device) if args.l_lab > 0 else None
 
     opt_G = torch.optim.AdamW(G.parameters(), lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
     opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
@@ -366,6 +380,10 @@ def main():
                 sr_prev = None; sr_next = None
             # losses
             rec = recon_loss(sr_center.clamp(0,1), hr_center)
+            if chroma_loss is not None:
+                rec = rec + chroma_loss(sr_center.clamp(0,1), hr_center)  # no extra scalar; weights inside
+            if lab_loss is not None:
+                rec = rec + args.l_lab * lab_loss(sr_center, hr_center)
             if args.l_temp > 0 and len(lr_stack) >= 3:
                 lr_prev = lr_stack[len(lr_stack)//2 - 1]
                 lr_next = lr_stack[len(lr_stack)//2 + 1]
