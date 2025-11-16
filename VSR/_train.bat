@@ -1,2 +1,2 @@
-python train_vsr_gan.py --exp_name variedtest1 --pretrain checkpoints/dbpromoimages_vsr_trial2/vsr_ckpt_step0089000.pt --dataset dbpromoimages_vsr_trial2 --scale 2 --hr_crop 256 --T 5 --batch 6 --steps 200000 --val_every 200 --val_save_every 200 --val_crop 256 --amp --color_aug
+python train_vsr_gan.py --exp_name variedtest1 --pretrain checkpoints/dbpromoimages_vsr_trial2/vsr_ckpt_step0089000.pt --dataset dbpromoimages_vsr_trial2 --scale 2 --hr_crop 256 --T 5 --batch 1 --steps 200000 --val_every 200 --val_save_every 200 --val_crop 256 --amp --color_aug --use_chroma_loss --l_lab 0.00 --perc_on_y --w_y 0.3 --w_cbcr 1.0 --lr_G 2e-4 --lr_D 2e-4
 pause
