@@ -5,10 +5,12 @@ import random
 import numpy as np
 from PIL import Image, ImageFilter
 
-INPUT_PATH = "input.jpg"
+INPUT_PATH = "HR images_00001.png"
 OUTPUT_PATTERN = "output_{:02d}.jpg"
 NUM_VARIATIONS = 50
 LOG_PATH = "degrade_log.csv"
+LR_HEIGHT = 540
+LR_WIDTH = 720
 
 # ---------------------------------------------------------
 # Echo artefact helpers
@@ -149,10 +151,49 @@ def random_sharpen(
         ImageFilter.UnsharpMask(radius=radius, percent=amount, threshold=threshold)
     )
 
+# ---------------------------------------------------------
+# Edge lighten (with logging)
+# ---------------------------------------------------------
+
+def blend_lighten(base_rgb, top_rgb, alpha):
+    """
+    Photoshop 'Lighten' blend: per-channel max(base, top),
+    then mix with original by alpha (0..1).
+    """
+    lightened = np.maximum(base_rgb, top_rgb)
+    return base_rgb * (1.0 - alpha) + lightened * alpha
+
+
+def apply_lighten_bloom(img, log):
+    """
+    "Lighten" overlay on itself, using a blurred copy.
+    Intended to brighten dark edges / reduce apparent edge strength.
+    Logs strength + blur radius.
+    """
+    # activation handled outside; this applies it once
+
+    blur_radius = random.uniform(1.6, 2.2)
+    strength = random.uniform(0.75, 1.55)  # how much of the lighten result to mix in
+
+    log["pre_lighten_blur_radius"] = blur_radius
+    log["pre_lighten_strength"] = strength
+
+    # Work in float RGB [0..1]
+    base = np.array(img.convert("RGB"), dtype=np.float32) / 255.0
+    blurred_img = img.filter(ImageFilter.GaussianBlur(blur_radius))
+    top = np.array(blurred_img.convert("RGB"), dtype=np.float32) / 255.0
+
+    out = blend_lighten(base, top, strength)
+    out = np.clip(out, 0.0, 1.0)
+
+    return Image.fromarray((out * 255).astype(np.uint8), mode="RGB")
+
+
 
 def apply_pre_ops(img, log):
     """
     Pre-operations: echo + subtle blur + oversharpen
+    + optional 'lighten bloom' (rare/occasional)
     in a random order.
     """
 
@@ -165,8 +206,15 @@ def apply_pre_ops(img, log):
     log["echo_opacity"] = echo_opacity
     log["darken_opacity"] = darken_opacity
 
-    # Random order of echo / blur / sharpen
+    # Build pre-op list
     ops = ["echo", "blur", "sharpen"]
+
+    # Optional lighten op (occasionally)
+    lighten_on = (random.random() < 0.80)  # tweak probability here
+    log["pre_lighten_applied"] = bool(lighten_on)
+    if lighten_on:
+        ops.append("lighten")
+
     random.shuffle(ops)
     log["pre_op_order"] = "->".join(ops)
 
@@ -191,6 +239,8 @@ def apply_pre_ops(img, log):
             )
         elif op == "echo":
             img = apply_echo_effect(img, echo_radius, echo_opacity, darken_opacity)
+        elif op == "lighten":
+            img = apply_lighten_bloom(img, log)
 
     return img
 
@@ -313,7 +363,7 @@ def maybe_vertical_smear(img, log, probability=0.10):
     h, w, c = arr.shape
 
     # Choose a small vertical kernel: size 3, 5, or 7
-    radius = random.choice([1, 2])      # 1 -> 3x3, 2 -> 5x5, 3 -> 7x7 vertically
+    radius = random.choice([1, 2, 3])      # 1 -> 3x3, 2 -> 5x5, 3 -> 7x7 vertically
     kernel_size = 2 * radius + 1
 
     log["vertical_smear_radius"] = radius
@@ -427,9 +477,9 @@ def process_once(base_img, out_filename):
     img = maybe_vertical_smear(img, params, probability=0.30)
     img = maybe_emboss(img, params, probability=0.5)
     # 2) Downscale to 960x540
-    img = img.resize((960, 540), Image.LANCZOS)
-    params["downscale_width"] = 960
-    params["downscale_height"] = 540
+    img = img.resize((LR_WIDTH, LR_HEIGHT), Image.LANCZOS)
+    params["downscale_width"] = LR_WIDTH
+    params["downscale_height"] = LR_HEIGHT
 
     # 3) Degraded chroma (blur + H/V shift)
     img = degrade_chroma(img, params)
@@ -520,6 +570,9 @@ def main():
         "echo_opacity",
         "darken_opacity",
         "pre_op_order",
+        "pre_lighten_applied",
+        "pre_lighten_blur_radius",
+        "pre_lighten_strength",
         "pre_blur_radius",
         "pre_blur_effective",
         "pre_sharpen_amount",
