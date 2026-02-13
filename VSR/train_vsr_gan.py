@@ -8,7 +8,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from vsr_model import VSRNet
+from vsr_model import VSRNet, PropVSRNet
 from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss
 from vsr_discriminator import PatchDiscriminator
 from gan_losses import d_hinge, g_hinge, feature_matching
@@ -223,11 +223,11 @@ def main():
     ap.add_argument('--n_feats', type=int, default=64)
     ap.add_argument('--n_resblocks', type=int, default=115)
     ap.add_argument('--align_feats', type=int, default=64)
-    ap.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only'])
+    ap.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
 
     # opt
-    ap.add_argument('--lr_G', type=float, default=1e-4)
-    ap.add_argument('--lr_D', type=float, default=1e-4)
+    ap.add_argument('--lr_G', type=float, default=6e-5)
+    ap.add_argument('--lr_D', type=float, default=6e-5)
     ap.add_argument('--wd', type=float, default=1e-4)
 
     # losses
@@ -241,6 +241,8 @@ def main():
     # GAN
     ap.add_argument('--adv_weight', type=float, default=1e-3)
     ap.add_argument('--fm_weight', type=float, default=10.0)
+    ap.add_argument('--adv_weight_t', type=float, default=1e-3)
+    ap.add_argument('--fm_weight_t', type=float, default=10.0)
     ap.add_argument('--adv_warmup', type=int, default=3000)
     ap.add_argument('--D_base', type=int, default=64)
     ap.add_argument('--D_layers', type=int, default=4)
@@ -286,16 +288,24 @@ def main():
     train_dl = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
     val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
-    G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T).to(device)
+    if args.temporal_mode == "propagation":
+        G = PropVSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, T=args.T).to(device)
+    else:
+        G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T).to(device)
     D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+    Dt = PatchDiscriminator(in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
 
     recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc, pixel_mode='l1', freq_cutoff=args.freq_cutoff).to(device)
     temp_loss = TemporalWarpConsistencyLoss(scale=args.scale).to(device)
 
-    opt_G = torch.optim.AdamW(G.parameters(), lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
+    opt_G = torch.optim.AdamW(
+     list(G.parameters()) + list(temp_loss.parameters()),
+     lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
     opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
+    opt_Dt = torch.optim.AdamW(Dt.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
     sched_G = torch.optim.lr_scheduler.CosineAnnealingLR(opt_G, T_max=args.steps)
     sched_D = torch.optim.lr_scheduler.CosineAnnealingLR(opt_D, T_max=args.steps)
+    sched_Dt = torch.optim.lr_scheduler.CosineAnnealingLR(opt_Dt, T_max=args.steps)
 
     lpips_metric = LPIPSWrapper(device=device) if args.lpips else None
 
@@ -305,11 +315,11 @@ def main():
     if args.resume and os.path.isfile(args.resume):
         ckpt = torch.load(args.resume, map_location=device)
         G.load_state_dict(ckpt['G'])
-        D.load_state_dict(ckpt['D'])
+        Dt.load_state_dict(ckpt['Dt'])
         opt_G.load_state_dict(ckpt['opt_G'])
-        opt_D.load_state_dict(ckpt['opt_D'])
+        opt_Dt.load_state_dict(ckpt['opt_Dt'])
         sched_G.load_state_dict(ckpt['sched_G'])
-        sched_D.load_state_dict(ckpt['sched_D'])
+        sched_Dt.load_state_dict(ckpt['sched_Dt'])
         if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
         if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
         start_step = int(ckpt.get('step', 0))
@@ -329,13 +339,17 @@ def main():
 
     for step in range(start_step+1, args.steps+1):
         try:
-            lr_stack, hr_center = next(train_iter)  # lr_stack: list[T] of [B,3,Hlr,Wlr]
+            lr_stack, hr_stack = next(train_iter)
         except StopIteration:
             train_iter = iter(train_dl)
-            lr_stack, hr_center = next(train_iter)
+            lr_stack, hr_stack = next(train_iter)
 
         lr_stack = [x.to(device, non_blocking=True) for x in lr_stack]
-        hr_center = hr_center.to(device, non_blocking=True)
+        lr_center = lr_stack[len(lr_stack)//2]
+        hr_stack = [x.to(device, non_blocking=True) for x in hr_stack]
+        c = len(hr_stack) // 2
+        hr_prev, hr_center, hr_next = hr_stack[c-1], hr_stack[c], hr_stack[c+1]
+        lr_center = lr_stack[len(lr_stack)//2]
 
         # Train D
         opt_D.zero_grad(set_to_none=True)
@@ -344,11 +358,31 @@ def main():
             real_logits, real_feats = D(hr_center, return_feats=True)
             fake_logits, fake_feats = D(sr_center.detach(), return_feats=True)
             loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
-        scaler_D.scale(loss_D).backward()
-        scaler_D.unscale_(opt_D)
+        # Train temporal Dt on triplets [t-1, t, t+1]
+        opt_Dt.zero_grad(set_to_none=True)
+        with torch.cuda.amp.autocast(enabled=args.amp):
+            # build SR prev/next for D (detach)
+            if len(lr_stack) >= 3:
+                prev_window = [lr_stack[0]] + lr_stack[:-1]
+                next_window = lr_stack[1:] + [lr_stack[-1]]
+                sr_prev = G(prev_window).detach()
+                sr_next = G(next_window).detach()
+            else:
+                sr_prev = sr_center.detach()
+                sr_next = sr_center.detach()
+
+            real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)  # B,9,H,W
+            fake_trip = torch.cat([sr_prev, sr_center.detach(), sr_next], dim=1)
+
+            rlog_t, _ = Dt(real_trip, return_feats=True)
+            flog_t, _ = Dt(fake_trip, return_feats=True)
+            loss_Dt = d_hinge(rlog_t.mean(dim=(2,3)), flog_t.mean(dim=(2,3)))
+
+        scaler_D.scale(loss_Dt).backward()
+        scaler_D.unscale_(opt_Dt)
         if args.grad_clip is not None:
-            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
-        scaler_D.step(opt_D)
+            torch.nn.utils.clip_grad_norm_(Dt.parameters(), args.grad_clip)
+        scaler_D.step(opt_Dt)
         scaler_D.update()
 
         # Train G
@@ -367,16 +401,29 @@ def main():
             # losses
             rec = recon_loss(sr_center.clamp(0,1), hr_center)
             if args.l_temp > 0 and len(lr_stack) >= 3:
-                lr_prev = lr_stack[len(lr_stack)//2 - 1]
-                lr_next = lr_stack[len(lr_stack)//2 + 1]
-                temp = temp_loss(sr_center, sr_prev, sr_next, lr_prev, lr_next)
+                lr_center = lr_stack[len(lr_stack)//2]
+                lr_prev   = lr_stack[len(lr_stack)//2 - 1]
+                lr_next   = lr_stack[len(lr_stack)//2 + 1]
+                temp = temp_loss(sr_center, sr_prev, sr_next, lr_center, lr_prev, lr_next)
             else:
                 temp = torch.tensor(0.0, device=device)
             fake_logits, fake_feats = D(sr_center, return_feats=True)
             adv_w = ramp(args.adv_weight, step, args.adv_warmup)
             fm = feature_matching(real_feats, fake_feats) * args.fm_weight
             adv = g_hinge(fake_logits.mean(dim=(2,3))) * adv_w
-            loss_G = rec + temp * args.l_temp + fm + adv
+            # temporal GAN terms
+            if len(lr_stack) >= 3:
+                real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)
+                fake_trip = torch.cat([sr_prev, sr_center, sr_next], dim=1)
+                real_log_t, real_feat_t = Dt(real_trip, return_feats=True)
+                fake_log_t, fake_feat_t = Dt(fake_trip, return_feats=True)
+                adv_w_t = ramp(args.adv_weight_t, step, args.adv_warmup)
+                fm_t    = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
+                adv_t   = g_hinge(fake_log_t.mean(dim=(2,3))) * adv_w_t
+            else:
+                fm_t  = torch.tensor(0.0, device=device)
+                adv_t = torch.tensor(0.0, device=device)
+            loss_G = rec + temp * args.l_temp + fm + adv + fm_t + adv_t
 
         scaler_G.scale(loss_G).backward()
         scaler_G.unscale_(opt_G)
@@ -385,7 +432,7 @@ def main():
         scaler_G.step(opt_G)
         scaler_G.update()
 
-        sched_G.step(); sched_D.step()
+        sched_G.step(); sched_D.step(); sched_Dt.step()
 
         if step % args.print_every == 0:
             dt = time.time() - t0
@@ -402,9 +449,9 @@ def main():
             print(msg)
             ckpt_path = f"checkpoints/{args.exp_name}/vsr_ckpt_step{step:07d}.pt"
             save_ckpt({
-                'G': G.state_dict(), 'D': D.state_dict(),
-                'opt_G': opt_G.state_dict(), 'opt_D': opt_D.state_dict(),
-                'sched_G': sched_G.state_dict(), 'sched_D': sched_D.state_dict(),
+                'G': G.state_dict(), 'Dt': Dt.state_dict(),
+                'opt_G': opt_G.state_dict(), 'opt_Dt': opt_Dt.state_dict(),
+                'sched_G': sched_G.state_dict(), 'sched_Dt': sched_Dt.state_dict(),
                 'scaler_G': scaler_G.state_dict(), 'scaler_D': scaler_D.state_dict(),
                 'step': step, 'val_psnr': v_psnr, 'val_ssim': v_ssim
             }, ckpt_path)
