@@ -1,6 +1,7 @@
+# vsr_infer_fast.py (updated for PropVSRNet / vsr_model.py)
 import os, sys, argparse, shutil, subprocess, math
 from collections import deque
-from typing import List, Optional
+from typing import List
 import torch
 from PIL import Image
 import numpy as np
@@ -8,7 +9,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 
-from vsr_model_fast import VSRNet  # same folder
+# UPDATED: import from vsr_model.py
+from vsr_model import VSRNet, PropVSRNet, warp_with_flow
 
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 IMG_EXTS   = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
@@ -29,12 +31,10 @@ def _amp_dtype(precision: str, device: torch.device):
     if precision == "fp16":
         return torch.float16
     if precision == "bf16":
-        # If unsupported, we will fall back to fp16 in setup_model()
         return torch.bfloat16
     return None
 
-def setup_model(model: VSRNet, device: torch.device, precision: str):
-    # Set precision & perf flags
+def setup_model(model: torch.nn.Module, device: torch.device, precision: str):
     torch.backends.cudnn.benchmark = True
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
@@ -44,14 +44,12 @@ def setup_model(model: VSRNet, device: torch.device, precision: str):
         pass
 
     model = model.to(device)
-    # channels_last tends to help on Ampere
     model = model.to(memory_format=torch.channels_last)
 
     if device.type == "cuda":
         if precision.lower() == "fp16":
             model.half()
         elif precision.lower() == "bf16":
-            # 3090 generally favors fp16; bf16 support can vary by stack
             if torch.cuda.is_bf16_supported():
                 model.bfloat16()
             else:
@@ -65,7 +63,6 @@ def setup_model(model: VSRNet, device: torch.device, precision: str):
     return model
 
 def to_tensor(img: np.ndarray, pin: bool = True) -> torch.Tensor:
-    # img RGB uint8 HxWxC -> tensor [1,3,H,W] in [0,1] on CPU (optionally pinned)
     if img.dtype != np.uint8:
         img = np.clip(img, 0, 255).astype(np.uint8)
     t = torch.from_numpy(img).permute(2, 0, 1).float() / 255.0
@@ -76,7 +73,7 @@ def to_tensor(img: np.ndarray, pin: bool = True) -> torch.Tensor:
 
 def load_image(path: str, pin: bool = True) -> torch.Tensor:
     im = Image.open(path).convert("RGB")
-    arr = np.array(im, copy=True)  # ensure contiguous
+    arr = np.array(im, copy=True)
     return to_tensor(arr, pin=pin)
 
 def tensor_to_image(t: torch.Tensor) -> Image.Image:
@@ -94,19 +91,29 @@ def _extract_g_state(obj):
             return obj
     raise ValueError("Could not find generator weights in the file.")
 
-def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: int, align_feats: int, T: int, temporal_mode: str, precision: str):
+def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: int,
+                   align_feats: int, T: int, temporal_mode: str, precision: str):
     print(f"[load] loading generator from: {weights}")
-    G = VSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks,
-               align_feats=align_feats, T=T, temporal_mode=temporal_mode)
+
+    # UPDATED: choose model class
+    if temporal_mode == "propagation":
+        G = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T)
+    else:
+        G = VSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks,
+                   align_feats=align_feats, T=T, temporal_mode=temporal_mode)
+
     obj = torch.load(weights, map_location="cpu")
     try:
         sd = _extract_g_state(obj)
     except Exception:
         sd = obj
+
     sd = { (k[7:] if k.startswith("module.") else k): v
            for k, v in sd.items() if isinstance(v, torch.Tensor) }
+
     inc = G.load_state_dict(sd, strict=False)
     print(f"[load] loaded with strict=False | missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+
     G = setup_model(G, device, precision)
     return G
 
@@ -141,11 +148,65 @@ def _autocast_ctx(device: torch.device, precision: str):
     amp_dtype = _amp_dtype(precision, device)
     if amp_dtype is None:
         return contextlib.nullcontext()
-    # Use torch.autocast for widest version compatibility
     return torch.autocast(device_type="cuda", dtype=amp_dtype)
 
+# ------------------------
+# Cached forward functions
+# ------------------------
+
+def _vsr_forward_from_feats(model: VSRNet, feats: List[torch.Tensor]) -> torch.Tensor:
+    K = len(feats)
+    c = K // 2
+    ref = feats[c]
+
+    if getattr(model, "temporal_mode", "offset_attn") == "offset_attn" and model.align is not None and model.fuse is not None:
+        aligned = []
+        for i, f in enumerate(feats):
+            if i == c:
+                aligned.append(f)
+            else:
+                w, _ = model.align(f, ref)
+                aligned.append(w)
+        fused, _ = model.fuse(aligned, ref)
+    else:
+        # NOTE: model's stack_only path is untrained/random in vsr_model.py; avoid it for inference.
+        fused = ref
+
+    h = model.trunk(fused) + fused
+    out = model.tail(model.ups(h))
+    return out
+
+def _prop_forward_from_cached(model: PropVSRNet, lr_stack: List[torch.Tensor], feats: List[torch.Tensor]) -> torch.Tensor:
+    K = len(lr_stack)
+    c = K // 2
+
+    # forward propagation
+    h = torch.zeros_like(feats[0])
+    h_fwd = []
+    for t in range(K):
+        if t > 0:
+            f = model.flow(lr_stack[t - 1], lr_stack[t])
+            h = warp_with_flow(h, f)
+        h = model.fuse_fwd(torch.cat([feats[t], h], dim=1))
+        h_fwd.append(h)
+
+    # backward propagation
+    h = torch.zeros_like(feats[0])
+    h_bwd = [None] * K
+    for t in range(K - 1, -1, -1):
+        if t < K - 1:
+            f = model.flow(lr_stack[t + 1], lr_stack[t])
+            h = warp_with_flow(h, f)
+        h = model.fuse_bwd(torch.cat([feats[t], h], dim=1))
+        h_bwd[t] = h
+
+    fused = model.fuse_center(torch.cat([feats[c], h_fwd[c], h_bwd[c]], dim=1))
+    out_feat = model.trunk(fused) + fused
+    out = model.tail(model.ups(out_feat))
+    return out
+
 @torch.inference_mode()
-def stream_sequence_SR_fast(model: VSRNet, frames_cpu: List[torch.Tensor], device, T: int, precision: str) -> List[torch.Tensor]:
+def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: int, precision: str) -> List[torch.Tensor]:
     """
     frames_cpu: list of [1,3,H,W] CPU tensors (pinned). Returns SR tensors on CPU.
     Uses feature caching: only the new frame's features are computed each step.
@@ -156,37 +217,45 @@ def stream_sequence_SR_fast(model: VSRNet, frames_cpu: List[torch.Tensor], devic
 
     # mirror pad
     left = [frames_cpu[0] for _ in range(r)]
-    right_pad = [frames_cpu[-1] for _ in range(r)]
-    seq = left + frames_cpu + right_pad
+    right = [frames_cpu[-1] for _ in range(r)]
+    seq = left + frames_cpu + right
 
     out_list: List[torch.Tensor] = []
 
     # Move first window to GPU
     gpu_frames: deque = deque(maxlen=T)
+    feats: deque = deque(maxlen=T)
+
     for i in range(T):
-        x = seq[i].to(device, non_blocking=True)
-        x = x.to(memory_format=torch.channels_last)  # NHWC layout on GPU
+        x = seq[i].to(device, non_blocking=True).to(memory_format=torch.channels_last)
         gpu_frames.append(x)
 
-    feats: deque = deque(maxlen=T)
     with _autocast_ctx(device, precision):
-        for f in list(gpu_frames):
-            feats.append(model.extract_feat(f))
+        for x in list(gpu_frames):
+            feats.append(model.feat(x))  # cached feature extraction
 
     # main loop
     for t in range(len(frames_cpu)):
         with _autocast_ctx(device, precision):
-            sr = model.forward_from_feats(list(feats))
+            if isinstance(model, PropVSRNet):
+                sr = _prop_forward_from_cached(model, list(gpu_frames), list(feats))
+            else:
+                sr = _vsr_forward_from_feats(model, list(feats))
+
         out_list.append(sr.detach().cpu())
 
         if t < len(frames_cpu) - 1:
             nxt = seq[t + T].to(device, non_blocking=True).to(memory_format=torch.channels_last)
             with _autocast_ctx(device, precision):
-                nxt_feat = model.extract_feat(nxt)
+                nxt_feat = model.feat(nxt)
             gpu_frames.append(nxt)
             feats.append(nxt_feat)
 
     return out_list
+
+# ------------------------
+# IO / encoding
+# ------------------------
 
 def write_video_utvideo_rgb24(frames_dir: str, fps: float, out_path: str):
     cmd = [
@@ -208,7 +277,8 @@ def process_video(model, device, T, in_path, out_path, tmp_root, max_seq_len=0, 
         raise RuntimeError("ffmpeg not found. Please install ffmpeg to write UTVideo .avi.")
     cap, fps, w, h, n = open_video_reader(in_path)
     print(f"[video] {os.path.basename(in_path)} | {w}x{h} | {fps:.3f} fps | {n} frames")
-    seg_size = max_seq_len if max_seq_len and max_seq_len>0 else n
+
+    seg_size = max_seq_len if max_seq_len and max_seq_len > 0 else n
     seg_count = int(math.ceil(n / float(seg_size)))
     seg_paths = []
     global_frame_idx = 0
@@ -227,8 +297,10 @@ def process_video(model, device, T, in_path, out_path, tmp_root, max_seq_len=0, 
         sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
 
         seg_dir = os.path.join(tmp_root, f"seg_{seg_idx:03d}")
+        if os.path.isdir(seg_dir):
+            shutil.rmtree(seg_dir)
         os.makedirs(seg_dir, exist_ok=True)
-        # Async saves to avoid blocking GPU
+
         with ThreadPoolExecutor(max_workers=max(1, os.cpu_count() // 2)) as pool:
             futs = []
             for i, sr in enumerate(sr_frames):
@@ -248,7 +320,6 @@ def process_video(model, device, T, in_path, out_path, tmp_root, max_seq_len=0, 
         print(f"[done] wrote {out_path} | total {time.time() - start_time:.2f}s")
         return
 
-    # concat segments
     concat_list = os.path.join(tmp_root, "concat.txt")
     with open(concat_list, "w") as f:
         for p in seg_paths:
@@ -269,13 +340,14 @@ def process_image_sequence(model, device, T, in_seq_dir, out_seq_dir, out_ext, p
         print(f"[warn] no images found in {in_seq_dir}")
         return
     print(f"[seq] {os.path.basename(in_seq_dir)} | {len(paths)} frames")
-    # load all frames (pinned) – small memory footprint at 720x540
+
     start_time = time.time()
     frames_cpu = [load_image(p, pin=True) for p in paths]
     sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
     print("--- %s seconds ---" % (time.time() - start_time))
 
     ensure_dir(out_seq_dir)
+
     def _save_one(sr_tensor, stem, ext):
         im = tensor_to_image(sr_tensor)
         if ext.lower() == "webp":
@@ -283,7 +355,6 @@ def process_image_sequence(model, device, T, in_seq_dir, out_seq_dir, out_ext, p
         else:
             im.save(os.path.join(out_seq_dir, f"{stem}.png"))
 
-    # async saves
     with ThreadPoolExecutor(max_workers=max(1, os.cpu_count() // 2)) as pool:
         futs = []
         for p, sr in zip(paths, sr_frames):
@@ -302,7 +373,8 @@ def main():
     ap.add_argument("--n_feats", type=int, default=64)
     ap.add_argument("--n_resblocks", type=int, default=115, help="Match your training setup")
     ap.add_argument("--align_feats", type=int, default=64)
-    ap.add_argument("--temporal_mode", type=str, default="offset_attn", choices=["offset_attn","stack_only"])
+    ap.add_argument("--temporal_mode", type=str, default="propagation",
+                    choices=["offset_attn", "stack_only", "propagation"])
     ap.add_argument("--device", type=str, default="cuda")
     ap.add_argument("--out_img_ext", type=str, default="png", choices=["png","webp"])
     ap.add_argument("--max_seq_len", type=int, default=0, help="Optional: segment size for very long videos")
@@ -312,37 +384,35 @@ def main():
     use_cuda = torch.cuda.is_available() and args.device == "cuda"
     device = torch.device("cuda" if use_cuda else "cpu")
 
-    G = load_generator(args.weights, device, args.scale, args.n_feats, args.n_resblocks, args.align_feats, args.T, args.temporal_mode, args.precision)
+    G = load_generator(args.weights, device, args.scale, args.n_feats, args.n_resblocks,
+                       args.align_feats, args.T, args.temporal_mode, args.precision)
 
     lr_root  = args.lr_root
     out_root = ensure_dir(args.out_root)
 
-    # entries: video files at root, image-seq subfolders
     entries = [os.path.join(lr_root, f) for f in os.listdir(lr_root)]
     videos = [p for p in entries if os.path.isfile(p) and is_video(p)]
     seqs   = [p for p in entries if os.path.isdir(p) and any(is_image(os.path.join(p, f)) for f in os.listdir(p))]
 
-    # videos
     tmp_root = ensure_dir(os.path.join(out_root, "_tmp_vsr"))
     for vp in videos:
         base = os.path.splitext(os.path.basename(vp))[0]
         out_path = os.path.join(out_root, f"{base}.avi")
         process_video(G, device, args.T, vp, out_path, tmp_root, args.max_seq_len, args.precision)
 
-    # image sequences
     for sp in seqs:
         name = os.path.basename(sp)
         out_seq = os.path.join(out_root, name)
         ensure_dir(out_seq)
         process_image_sequence(G, device, args.T, sp, out_seq, args.out_img_ext, args.precision)
 
-    # cleanup
     try:
         shutil.rmtree(tmp_root)
     except Exception:
         pass
 
     print("[done] Inference complete.")
+    
 
 if __name__ == "__main__":
     main()
