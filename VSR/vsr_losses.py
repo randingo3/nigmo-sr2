@@ -100,20 +100,51 @@ def _warp(img, flow):
     return torch.clamp(F.grid_sample(img, grid, mode='bilinear', align_corners=True, padding_mode='border'), 0, 1)
 
 class TemporalWarpConsistencyLoss(nn.Module):
-    def __init__(self, scale=2):
+    def __init__(self, scale=2, hp_weight=1.0, eps=1e-3):
         super().__init__()
         self.scale = scale
         self.flow = _LRFlow(ch=3)
-    def forward(self, sr_center, sr_prev=None, sr_next=None, lr_prev=None, lr_next=None):
-        loss = 0.0; cnt = 0
-        if (sr_prev is not None) and (lr_prev is not None):
-            f = self.flow(lr_prev, F.interpolate(sr_center, size=lr_prev.shape[-2:], mode='area'))
+        self.hp_weight = hp_weight
+        self.eps = eps
+
+        # 3x3 Laplacian high-pass (applied per-channel via groups=3)
+        k = torch.tensor([[0,-1,0],
+                          [-1,4,-1],
+                          [0,-1,0]], dtype=torch.float32).view(1,1,3,3)
+        self.register_buffer("lap_k", k)
+
+    def charbonnier(self, x):
+        return torch.sqrt(x * x + (self.eps * self.eps))
+
+    def laplacian_hp(self, x):
+        k = self.lap_k.to(dtype=x.dtype).repeat(3, 1, 1, 1)
+        return F.conv2d(x, k, padding=1, groups=3)
+
+    def forward(self, sr_center, sr_prev=None, sr_next=None,
+                lr_center=None, lr_prev=None, lr_next=None):
+        loss = 0.0
+        cnt = 0
+
+        def pair_loss(warped, target):
+            # robust pixel + robust high-pass (targets shimmer without forcing blur)
+            spatial = self.charbonnier(warped - target).mean()
+            hp = self.charbonnier(self.laplacian_hp(warped) - self.laplacian_hp(target)).mean()
+            return spatial + self.hp_weight * hp
+
+        # prev -> center
+        if (sr_prev is not None) and (lr_prev is not None) and (lr_center is not None):
+            f = self.flow(lr_prev, lr_center)  # LR->LR flow
             f_up = F.interpolate(f, scale_factor=self.scale, mode='bilinear', align_corners=False) * self.scale
             warped = _warp(sr_prev, f_up)
-            loss = loss + F.l1_loss(warped, sr_center); cnt += 1
-        if (sr_next is not None) and (lr_next is not None):
-            f = self.flow(lr_next, F.interpolate(sr_center, size=lr_next.shape[-2:], mode='area'))
+            loss = loss + pair_loss(warped, sr_center)
+            cnt += 1
+
+        # next -> center
+        if (sr_next is not None) and (lr_next is not None) and (lr_center is not None):
+            f = self.flow(lr_next, lr_center)  # LR->LR flow
             f_up = F.interpolate(f, scale_factor=self.scale, mode='bilinear', align_corners=False) * self.scale
             warped = _warp(sr_next, f_up)
-            loss = loss + F.l1_loss(warped, sr_center); cnt += 1
+            loss = loss + pair_loss(warped, sr_center)
+            cnt += 1
+
         return loss / max(cnt, 1)
