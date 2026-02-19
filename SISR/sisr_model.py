@@ -35,10 +35,10 @@ class EDSRLite(nn.Module):
     """
     Simple, fast baseline. scale in {1,2,4}. ~8-16 resblocks recommended.
     """
-    def __init__(self, scale=2, n_feats=64, n_resblocks=8, in_ch=3, out_ch=3):
+    def __init__(self, scale=2, n_feats=64, n_resblocks=8, in_ch=3, out_ch=3, k=3):
         super().__init__()
         self.scale = scale
-        self.head = default_conv(in_ch, n_feats, 3)
+        self.head = default_conv(in_ch, n_feats, k)
         self.body = nn.Sequential(*[ResBlock(n_feats) for _ in range(n_resblocks)])
         self.tail = nn.Sequential(
             Upsampler(scale, n_feats),
