@@ -65,7 +65,8 @@ def infer_arch_from_state(sd: Dict[str, torch.Tensor]) -> Tuple[int,int,int]:
     # scale (how many convs in Upsampler)
     tail_convs = [k for k in sd.keys() if k.startswith("tail.0.") and k.endswith(".weight")]
     scale = 4 if len(set(int(k.split(".")[2]) for k in tail_convs)) >= 2 else 2
-    return scale, n_feats, n_resblocks
+    k = int(head_w.shape[-1])
+    return scale, n_feats, n_resblocks, k
 
 def load_generator(ckpt_path: str, device: str):
     ckpt = torch.load(ckpt_path, map_location=device)
@@ -76,8 +77,8 @@ def load_generator(ckpt_path: str, device: str):
     else:  # raw state_dict
         sd = ckpt
     sd = _strip_prefix(sd)
-    scale, n_feats, n_resblocks = infer_arch_from_state(sd)
-    G = EDSRLite(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks).to(device)
+    scale, n_feats, n_resblocks, k = infer_arch_from_state(sd)
+    G = EDSRLite(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, k=k).to(device)
     G.load_state_dict(sd, strict=True)
     G.eval()
     print(f"Loaded G | scale x{scale}, feats {n_feats}, resblocks {n_resblocks}")
