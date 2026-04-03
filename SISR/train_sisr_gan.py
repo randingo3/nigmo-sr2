@@ -176,9 +176,13 @@ def main():
         best_psnr = -1e9
         if args.pretrained:
             pt = torch.load(args.pretrained, map_location=device)
-            state = pt.get("model", pt)  # support model-only or full
+            if "G" in pt:
+                state = pt["G"]
+            elif "model" in pt:
+                state = pt["model"]
+            else:
+                state = pt
             G.load_state_dict(state, strict=True)
-            print(f"Loaded pretrained G from {args.pretrained}")
 
     # losses
     rec_loss = CompositeLoss(pixel_mode="l1",
