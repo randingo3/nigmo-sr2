@@ -10,7 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from sisr_model import EDSRLite
+from sisr_model import EDSRLite, make_generator
 from sisr_losses import CompositeLoss
 from sisr_discriminator import PatchDiscriminator
 from gan_losses import d_hinge, g_hinge, feature_matching
@@ -141,9 +141,23 @@ def parse_args():
     ap.add_argument("--log_every", type=int, default=100, help="print/log every N steps")
 
     # generator arch
+    ap.add_argument("--arch", type=str, default="blindsr_unet", choices=["edsr","blindsr_unet"])
+    ap.add_argument("--model_preset", type=str, default="large", choices=["tiny","small","large","xl"])
     ap.add_argument("--n_feats", type=int, default=64)
     ap.add_argument("--n_resblocks", type=int, default=115)
     ap.add_argument("--kernelsize", type=int, default=3)
+
+    # conditioned U-Net overrides (optional)
+    ap.add_argument("--base_ch", type=int, default=0, help="override preset base channels for blindsr_unet")
+    ap.add_argument("--bottleneck_depth", type=int, default=0, help="override preset bottleneck depth")
+    ap.add_argument("--cond_dim", type=int, default=0, help="override preset degradation embedding dim")
+    ap.add_argument("--attn_heads", type=int, default=0, help="override preset bottleneck attention heads")
+    ap.add_argument("--attn_window", type=int, default=0, help="override preset bottleneck attention window size")
+    ap.add_argument("--attn_every", type=int, default=0, help="insert attention every N bottleneck blocks")
+    ap.add_argument("--dropout", type=float, default=0.0)
+    ap.add_argument("--expansion", type=float, default=2.0)
+    ap.add_argument("--dw_kernel_size", type=int, default=5)
+    ap.add_argument("--upsample_mode", type=str, default="pixelshuffle", choices=["pixelshuffle","interp"])
 
     # opt
     ap.add_argument("--lr_G", type=float, default=1e-4)
@@ -212,7 +226,7 @@ def main():
         rename_old_expfolder(args.expname)
 
     exp_dir = f"checkpoints/{args.expname}"
-    ckpt_path = f"{exp_dir}/sisr_gan_x{args.scale}_r{args.n_resblocks}_f{args.n_feats}.pt"
+    ckpt_path = f"{exp_dir}/sisr_gan_{args.arch}_x{args.scale}.pt"
     args.val_save_dir = f"{exp_dir}/val_vis_gan"
     os.makedirs(exp_dir, exist_ok=True)
     logger = setup_logger(f"{exp_dir}/train.log")
@@ -277,7 +291,7 @@ def main():
     # -------------------
     # Models
     # -------------------
-    G = EDSRLite(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, k=args.kernelsize).to(device)
+    G = make_generator(args).to(device)
     D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
 
     scaler_G = torch.cuda.amp.GradScaler(enabled=True)

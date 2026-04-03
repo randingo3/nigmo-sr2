@@ -519,7 +519,7 @@ def degrade_for_sisr(base_img, out_size):
 
     # 2) Vertical smear + emboss (same as your current process_once order)
     img = maybe_vertical_smear(img, params, probability=0.30)
-    img = maybe_emboss(img, params, probability=0.5)
+    img = maybe_emboss(img, params, probability=0.0)
 
     # 3) Downscale to the requested LR size
     out_w, out_h = out_size

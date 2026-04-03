@@ -1,2 +1,2 @@
-python train_sisr_gan_hronly.py --expname augtest --scale 2 --data_root data --dataset augtest --hr_crop 256 --crop_mode random --batch_size 16 --steps 40000 --val_every 200 --save_lr_augs --degrade_pad_hr 12 --n_feats 128 --kernelsize 5
+python train_sisr_gan_hronly.py --expname augtest_unet --scale 2 --data_root data --dataset augtest --arch blindsr_unet --model_preset small --hr_crop 256 --crop_mode random --batch_size 4 --steps 40000 --val_every 200 --save_lr_augs --degrade_pad_hr 8 --n_feats 128 --kernelsize 3
 pause
