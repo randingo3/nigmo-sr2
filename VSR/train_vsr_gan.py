@@ -1,5 +1,5 @@
 # train_vsr_gan.py
-import os, time, argparse, math, shutil
+import os, time, argparse, math, shutil, sys
 from datetime import datetime
 from typing import List, Tuple
 
@@ -16,6 +16,19 @@ from metrics import psnr, ssim
 from lpips_metric import LPIPSWrapper  # optional; use --lpips
 
 import torchvision.utils as vutils
+
+class TeeLogger:
+    def __init__(self, *files):
+        self.files = files
+
+    def write(self, data):
+        for f in self.files:
+            f.write(data)
+            f.flush()
+
+    def flush(self):
+        for f in self.files:
+            f.flush()
 
 def _extract_g_state(obj):
     if isinstance(obj, dict):
@@ -154,7 +167,7 @@ def _save_triplets_seq(lr_seq, sr_seq, hr_seq, out_dir, seq_name, step, scale, m
         vutils.save_image(row, os.path.join(out_dir, f"{seq_name}_step{step:06d}_t{t:04d}.png"))
 
 @torch.no_grad()
-def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, lpips_metric=None, T=5, val_crop=0):
+def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, lpips_metric=None, T=5, val_crop=0, val_max_save=24):
     model.eval()
     p_list, s_list, l_list = [], [], []
     for batch in val_loader:
@@ -174,8 +187,16 @@ def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, l
             l_list.append(lp)
         if (save_root is not None) and (step is not None):
             out_dir = os.path.join(save_root, seq_name[0])
-            _save_triplets_seq(lr_seq, sr_seq, hr_seq, out_dir, seq_name[0], step, scale)
-            save_root = None  # only first seq to limit I/O
+            _save_triplets_seq(
+                lr_seq,
+                sr_seq,
+                hr_seq,
+                out_dir,
+                seq_name[0],
+                step,
+                scale,
+                max_save=val_max_save
+            )
     model.train()
     psnr_avg = sum(p_list)/len(p_list) if p_list else 0.0
     ssim_avg = sum(s_list)/len(s_list) if s_list else 0.0
@@ -332,15 +353,27 @@ def main():
                 load_pretrained_D_only(D, args.pretrained, device)
 
     rename_old_expfolder(args.exp_name)
-    os.makedirs(f'checkpoints/{args.exp_name}', exist_ok=True)
+    ckpt_dir = f"checkpoints/{args.exp_name}"
+    os.makedirs(ckpt_dir, exist_ok=True)
+
+    log_path = os.path.join(ckpt_dir, "training_log.txt")
+    log_file = open(log_path, "a", buffering=1)
+    sys.stdout = TeeLogger(sys.stdout, log_file)
+    sys.stderr = TeeLogger(sys.stderr, log_file)
+
+    print(f"[log] saving training output to {log_path}")
+
     t0 = time.time()
     G.train(); D.train()
     train_iter = iter(train_dl)
+    epoch = 1
+    iters_per_epoch = len(train_dl)
 
     for step in range(start_step+1, args.steps+1):
         try:
             lr_stack, hr_stack = next(train_iter)
         except StopIteration:
+            epoch += 1
             train_iter = iter(train_dl)
             lr_stack, hr_stack = next(train_iter)
 
@@ -436,14 +469,15 @@ def main():
 
         if step % args.print_every == 0:
             dt = time.time() - t0
-            print(f"[{step:6d}/{args.steps}] rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.4f} | lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
+            iter_in_epoch = ((step - 1) % iters_per_epoch) + 1
+            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
             t0 = time.time()
 
         if step % args.val_every == 0:
             args.val_save_dir = f"checkpoints/{args.exp_name}/val_vis_vsr"
             if (args.val_save_dir is not None) and (step % args.val_save_every == 0):
                 os.makedirs(args.val_save_dir, exist_ok=True)
-            v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=args.val_save_dir, step=step, scale=args.scale, lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop)
+            v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=args.val_save_dir, step=step, scale=args.scale, lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop, val_max_save=args.val_max_save)
             msg = f"[VAL] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
             if v_lpips is not None: msg += f" | LPIPS {v_lpips:.4f}"
             print(msg)
