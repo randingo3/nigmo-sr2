@@ -69,7 +69,7 @@ def _save_lr_aug_batch(lr, out_dir, step, *, max_save=16, nrow=8, upscale_to=Non
         _save_grid(lr_up, os.path.join(out_dir, f"lr_up_step{step:06d}.png"), nrow=nrow)
 
 
-def _save_triplets(lr, sr, hr, out_dir, step, scale, max_save=4):
+def _save_triplets(lr, sr, hr, out_dir, step, scale, max_save=16):
     os.makedirs(out_dir, exist_ok=True)
     B = min(lr.size(0), max_save)
     for i in range(B):
@@ -81,7 +81,7 @@ def _save_triplets(lr, sr, hr, out_dir, step, scale, max_save=4):
         _save_grid(row, os.path.join(out_dir, f"step{step:06d}_idx{i}.png"))
 
 
-def validate(model, val_loader, device, *, save_dir=None, step=None, scale=2, max_save=4, lpips_metric=None):
+def validate(model, val_loader, device, *, save_dir=None, step=None, scale=2, max_save=16, lpips_metric=None):
     model.eval()
     p_list, s_list, l_list = [], [], []
     with torch.no_grad():
