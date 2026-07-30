@@ -108,14 +108,20 @@ def load_pretrained_G_flex(G, path, device):
         inc = G.load_state_dict(sd, strict=False)
         print(f"[pretrained][raw] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
 
-def load_pretrained_D_only(D, path, device):
+def load_pretrained_discriminators(D, Dt, path, device):
     obj = torch.load(path, map_location=device)
+
     if isinstance(obj, dict) and isinstance(obj.get("D"), dict):
-        sd = _strip_module(obj["D"])
-        inc = D.load_state_dict(sd, strict=False)
+        inc = D.load_state_dict(_strip_module(obj["D"]), strict=False)
         print(f"[pretrained][D] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
     else:
         print("[pretrained][D] no 'D' found; skipped.")
+
+    if isinstance(obj, dict) and isinstance(obj.get("Dt"), dict):
+        inc = Dt.load_state_dict(_strip_module(obj["Dt"]), strict=False)
+        print(f"[pretrained][Dt] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+    else:
+        print("[pretrained][Dt] no 'Dt' found; skipped.")
 
 def _center_crop_seq(lr_seq, hr_seq, hr_crop, scale):
     """
@@ -220,6 +226,10 @@ def rename_old_expfolder(exp_name):
         shutil.move(folder_name, archived_name)
         print(folder_name+" has been renamed to "+archived_name)
 
+def set_requires_grad(model, flag):
+    for p in model.parameters():
+        p.requires_grad_(flag)
+
 def main():
     ap = argparse.ArgumentParser()
     # data
@@ -247,8 +257,8 @@ def main():
     ap.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
 
     # opt
-    ap.add_argument('--lr_G', type=float, default=6e-5)
-    ap.add_argument('--lr_D', type=float, default=6e-5)
+    ap.add_argument('--lr_G', type=float, default=2e-4)
+    ap.add_argument('--lr_D', type=float, default=2e-4)
     ap.add_argument('--wd', type=float, default=1e-4)
 
     # losses
@@ -312,7 +322,8 @@ def main():
     if args.temporal_mode == "propagation":
         G = PropVSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, T=args.T).to(device)
     else:
-        G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T).to(device)
+        lr_train_crop = args.hr_crop // args.scale
+        G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T, lr_train_crop=lr_train_crop).to(device)
     D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
     Dt = PatchDiscriminator(in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
 
@@ -343,6 +354,9 @@ def main():
         sched_Dt.load_state_dict(ckpt['sched_Dt'])
         if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
         if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
+        if 'D' in ckpt: D.load_state_dict(ckpt['D'])
+        if 'opt_D' in ckpt: opt_D.load_state_dict(ckpt['opt_D'])
+        if 'sched_D' in ckpt: sched_D.load_state_dict(ckpt['sched_D'])
         start_step = int(ckpt.get('step', 0))
         best_psnr = float(ckpt.get('val_psnr', -1e9))
         print(f'Resumed @ step {start_step}')
@@ -350,7 +364,7 @@ def main():
         if args.pretrained:
             load_pretrained_G_flex(G, args.pretrained, device)
             if args.load_pretrained_D:
-                load_pretrained_D_only(D, args.pretrained, device)
+                load_pretrained_discriminators(D, Dt, args.pretrained, device)
 
     rename_old_expfolder(args.exp_name)
     ckpt_dir = f"checkpoints/{args.exp_name}"
@@ -385,12 +399,23 @@ def main():
         lr_center = lr_stack[len(lr_stack)//2]
 
         # Train D
+        set_requires_grad(D, True)
+        set_requires_grad(Dt, True)
+        set_requires_grad(G, False)
+
         opt_D.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
             sr_center = G(lr_stack)
             real_logits, real_feats = D(hr_center, return_feats=True)
             fake_logits, fake_feats = D(sr_center.detach(), return_feats=True)
             loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
+            
+        scaler_D.scale(loss_D).backward()
+        scaler_D.unscale_(opt_D)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
+        scaler_D.step(opt_D)
+
         # Train temporal Dt on triplets [t-1, t, t+1]
         opt_Dt.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
@@ -419,6 +444,10 @@ def main():
         scaler_D.update()
 
         # Train G
+        set_requires_grad(D, False)
+        set_requires_grad(Dt, False)
+        set_requires_grad(G, True)
+
         opt_G.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
             # center SR
@@ -440,19 +469,30 @@ def main():
                 temp = temp_loss(sr_center, sr_prev, sr_next, lr_center, lr_prev, lr_next)
             else:
                 temp = torch.tensor(0.0, device=device)
+
+            with torch.no_grad():
+                _, real_feats_g = D(hr_center, return_feats=True)
+
             fake_logits, fake_feats = D(sr_center, return_feats=True)
+
             adv_w = ramp(args.adv_weight, step, args.adv_warmup)
-            fm = feature_matching(real_feats, fake_feats) * args.fm_weight
-            adv = g_hinge(fake_logits.mean(dim=(2,3))) * adv_w
+            adv_raw = g_hinge(fake_logits.mean(dim=(2,3)))
+            adv = adv_raw * adv_w
+            fm = feature_matching(real_feats_g, fake_feats) * args.fm_weight
+
             # temporal GAN terms
             if len(lr_stack) >= 3:
                 real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)
                 fake_trip = torch.cat([sr_prev, sr_center, sr_next], dim=1)
-                real_log_t, real_feat_t = Dt(real_trip, return_feats=True)
+                with torch.no_grad():
+                    _, real_feat_t = Dt(real_trip, return_feats=True)
+
                 fake_log_t, fake_feat_t = Dt(fake_trip, return_feats=True)
+
                 adv_w_t = ramp(args.adv_weight_t, step, args.adv_warmup)
-                fm_t    = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
-                adv_t   = g_hinge(fake_log_t.mean(dim=(2,3))) * adv_w_t
+                adv_t_raw = g_hinge(fake_log_t.mean(dim=(2,3)))
+                adv_t = adv_t_raw * adv_w_t
+                fm_t = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
             else:
                 fm_t  = torch.tensor(0.0, device=device)
                 adv_t = torch.tensor(0.0, device=device)
@@ -470,7 +510,7 @@ def main():
         if step % args.print_every == 0:
             dt = time.time() - t0
             iter_in_epoch = ((step - 1) % iters_per_epoch) + 1
-            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
+            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} | lossD {loss_D.item():.4f} lossDt {loss_Dt.item():.4f} | lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
             t0 = time.time()
 
         if step % args.val_every == 0:
@@ -483,11 +523,24 @@ def main():
             print(msg)
             ckpt_path = f"checkpoints/{args.exp_name}/vsr_ckpt_step{step:07d}.pt"
             save_ckpt({
-                'G': G.state_dict(), 'Dt': Dt.state_dict(),
-                'opt_G': opt_G.state_dict(), 'opt_Dt': opt_Dt.state_dict(),
-                'sched_G': sched_G.state_dict(), 'sched_Dt': sched_Dt.state_dict(),
-                'scaler_G': scaler_G.state_dict(), 'scaler_D': scaler_D.state_dict(),
-                'step': step, 'val_psnr': v_psnr, 'val_ssim': v_ssim
+                'G': G.state_dict(),
+                'D': D.state_dict(),
+                'Dt': Dt.state_dict(),
+
+                'opt_G': opt_G.state_dict(),
+                'opt_D': opt_D.state_dict(),
+                'opt_Dt': opt_Dt.state_dict(),
+
+                'sched_G': sched_G.state_dict(),
+                'sched_D': sched_D.state_dict(),
+                'sched_Dt': sched_Dt.state_dict(),
+
+                'scaler_G': scaler_G.state_dict(),
+                'scaler_D': scaler_D.state_dict(),
+
+                'step': step,
+                'val_psnr': v_psnr,
+                'val_ssim': v_ssim
             }, ckpt_path)
 
     torch.save({'model': G.state_dict()}, f"checkpoints/{args.exp_name}/vsr_G_final.pt")

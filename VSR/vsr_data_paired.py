@@ -72,18 +72,30 @@ class PairedVSRSeqDataset(Dataset):
         si, ci = self.index[idx]
         seq_name, lr_list, hr_list = self.seqs[si]
         r = self.T // 2
-        win_lr_paths = lr_list[ci-r:ci+r+1]
-        hr_c_path = hr_list[ci]
+
+        win_lr_paths = lr_list[ci - r: ci + r + 1]
+        win_hr_paths = hr_list[ci - r: ci + r + 1]
+
         imgs_lr = [self._read_img(p) for p in win_lr_paths]
-        img_hr = self._read_img(hr_c_path)
+        imgs_hr = [self._read_img(p) for p in win_hr_paths]
+
         lr_w, lr_h = imgs_lr[0].size
         lr_box, hr_box = _paired_crop_boxes(lr_w, lr_h, self.scale, self.hr_crop)
+
         imgs_lr = [im.crop(lr_box) for im in imgs_lr]
-        img_hr = img_hr.crop(hr_box)
-        imgs_lr = self._consistent_color(imgs_lr)
+        imgs_hr = [im.crop(hr_box) for im in imgs_hr]
+
+        # apply the same color aug to both LR and HR so they stay paired
+        if self.color_aug:
+            all_imgs = self._consistent_color(imgs_lr + imgs_hr)
+            imgs_lr = all_imgs[:len(imgs_lr)]
+            imgs_hr = all_imgs[len(imgs_lr):]
+
         imgs_lr_t = [to_tensor(im) for im in imgs_lr]
-        img_hr_t = to_tensor(img_hr)
-        return imgs_lr_t, img_hr_t
+        imgs_hr_t = [to_tensor(im) for im in imgs_hr]
+
+        return imgs_lr_t, imgs_hr_t
+
 
     def collate_next(self, loader):
         try:

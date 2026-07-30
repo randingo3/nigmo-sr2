@@ -46,8 +46,9 @@ class EDSRLite(nn.Module):
         return out
 
 class OffsetAlign(nn.Module):
-    def __init__(self, n_feats=64):
+    def __init__(self, n_feats=64, lr_train_crop=64):
         super().__init__()
+        self.lr_train_crop = lr_train_crop
         self.net = nn.Sequential(
             nn.Conv2d(2*n_feats, n_feats, 3, 1, 1), nn.ReLU(inplace=True),
             nn.Conv2d(n_feats, n_feats, 3, 1, 1), nn.ReLU(inplace=True),
@@ -57,7 +58,7 @@ class OffsetAlign(nn.Module):
         B, C, H, W = nbr_feat.shape
         flow = self.net(torch.cat([nbr_feat, ref_feat], dim=1))
         # compensate for being trained at fixed crop size
-        lr_train = 128  # your LR crop size during training
+        lr_train = self.lr_train_crop  # your LR crop size during training
         sx = (W - 1) / max(lr_train - 1, 1)
         sy = (H - 1) / max(lr_train - 1, 1)
         flow = flow.clone()
@@ -90,13 +91,13 @@ class TemporalAttention(nn.Module):
         return fused, weights
 
 class VSRNet(nn.Module):
-    def __init__(self, scale=2, n_feats=64, n_resblocks=40, align_feats=64, temporal_mode='offset_attn', T=5):
+    def __init__(self, scale=2, n_feats=64, n_resblocks=40, align_feats=64, temporal_mode='offset_attn', T=5, lr_train_crop=64):
         super().__init__()
         assert T % 2 == 1
         self.scale = scale; self.T = T; self.temporal_mode = temporal_mode
         self.feat = nn.Sequential(default_conv(3, n_feats, 3), *[ResBlock(n_feats) for _ in range(8)])
         if temporal_mode == 'offset_attn':
-            self.align = OffsetAlign(n_feats=n_feats)
+            self.align = OffsetAlign(n_feats=n_feats, lr_train_crop=lr_train_crop)
             self.fuse = TemporalAttention(n_feats=n_feats)
         else:
             self.align = None; self.fuse = None
