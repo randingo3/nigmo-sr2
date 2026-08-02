@@ -1,6 +1,7 @@
 #test
 # train_sisr_gan.py
-import os, time, argparse
+import os, time, argparse, shutil, logging
+from datetime import datetime
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -15,6 +16,24 @@ from metrics import psnr, ssim
 from lpips_metric import LPIPSWrapper  # optional; use --lpips
 
 import torchvision.utils as vutils
+
+def setup_logger(log_path: str) -> logging.Logger:
+    """Log to both console and a file under checkpoints/<expname>."""
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    logger = logging.getLogger("sisr_gan")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+    # Avoid duplicate handlers if main() is called twice in notebooks.
+    if not logger.handlers:
+        fmt = logging.Formatter("%(asctime)s | %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        fh = logging.FileHandler(log_path)
+        fh.setFormatter(fmt)
+        logger.addHandler(sh)
+        logger.addHandler(fh)
+    return logger
 
 def _save_triplets(lr, sr, hr, out_dir, step, scale, max_save=4):
     os.makedirs(out_dir, exist_ok=True)
@@ -67,6 +86,7 @@ def rename_old_expfolder(exp_name):
 
 def parse_args():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", type=str, required=True, default="local", choices=["local", "colab"], help="colab or local")
     ap.add_argument("--data_root", type=str, default="data")
     ap.add_argument("--expname", type=str, required=True, help="experiment name")
     ap.add_argument("--dataset", type=str, required=True, help="dataset name under data/, e.g., datasetname")
@@ -122,9 +142,20 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # data
+    if args.host=="local":
+            hr_dir=f"{args.data_root}/{args.dataset}/HR"
+            lr_dir=f"{args.data_root}/{args.dataset}/LR"
+            valhr_dir=f"{args.data_root}/{args.dataset}/valHR"
+            vallr_dir=f"{args.data_root}/{args.dataset}/valLR"
+    else:
+        hr_dir=f"/content/dataset/HR"
+        lr_dir=f"/content/dataset/LR"
+        valhr_dir=f"/content/dataset/valHR"
+        vallr_dir=f"/content/dataset/valLR"
+
     train_ds = PairedSISRDataset(
-        hr_dir=f"{args.data_root}/{args.dataset}/HR",
-        lr_dir=f"{args.data_root}/{args.dataset}/LR",
+        hr_dir=hr_dir,
+        lr_dir=lr_dir,
         hr_crop_size=args.hr_crop,
         scale=args.scale,
         crop_mode=args.crop_mode,
@@ -134,8 +165,8 @@ def main():
         blur_prob=0.0, blur_apply_to="lr_only"
     )
     val_ds = PairedSISRDataset(
-        hr_dir=f"{args.data_root}/{args.dataset}/valHR",
-        lr_dir=f"{args.data_root}/{args.dataset}/valLR",
+        hr_dir=valhr_dir,
+        lr_dir=vallr_dir,
         hr_crop_size=args.hr_crop,
         scale=args.scale,
         crop_mode="center"
@@ -198,6 +229,11 @@ def main():
     val_dir = f"{args.val_save_dir}/x{train_ds.req_scale or args.scale or 2}"
 
     rename_old_expfolder(args.expname)
+    exp_dir = f"checkpoints/{args.expname}"
+    os.makedirs(exp_dir, exist_ok=True)
+    logger = setup_logger(f"{exp_dir}/train.log")
+    logger.info(f"Experiment: {args.expname} | dataset: {args.dataset} | device: {device}")
+    logger.info("Args: " + " ".join([f"{k}={v}" for k, v in sorted(vars(args).items())]))
 
     while step < args.steps:
         for lr_img, hr_img in train_dl:

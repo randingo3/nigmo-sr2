@@ -1,2 +1,2 @@
-python train_sisr_gan.py --expname testingpretrain --pretrain "models/dbpromoimages-v3-27k_GD.pt" --scale 2 --data_root data --dataset phantomtrial1 --hr_crop 256 --crop_mode random --batch_size 6 --steps 40000
+python train_sisr_gan.py --host local --expname testingpretrain_2 --pretrain "models/dbpromoimages-v3-27k_GD.pt" --data_root data --dataset dbpromoimages  --scale 2 --hr_crop 256 --crop_mode random --batch_size 6 --steps 40000 --val_every 200 --val_save_every 200
 pause

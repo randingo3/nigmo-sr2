@@ -233,6 +233,7 @@ def set_requires_grad(model, flag):
 def main():
     ap = argparse.ArgumentParser()
     # data
+    ap.add_argument("--host", type=str, required=True, default="local", choices=["local", "colab"], help="colab or local")
     ap.add_argument("--data_root", type=str, default="data")
     ap.add_argument("--dataset", type=str, required=True, help="dataset name under data/, e.g., datasetname")
     ap.add_argument('--scale', type=int, default=2)
@@ -298,10 +299,16 @@ def main():
     scaler_D = torch.cuda.amp.GradScaler(enabled=args.amp)
 
     from vsr_data_paired import PairedVSRSeqDataset, ValVSRSequenceLoader
-    train_hr_root = f"{args.data_root}/{args.dataset}/HR"
-    train_lr_root = f"{args.data_root}/{args.dataset}/LR"
-    val_hr_root = f"{args.data_root}/{args.dataset}/valHR"
-    val_lr_root = f"{args.data_root}/{args.dataset}/valLR"
+    if args.host=="local":
+        train_hr_root = f"{args.data_root}/{args.dataset}/HR"
+        train_lr_root = f"{args.data_root}/{args.dataset}/LR"
+        val_hr_root = f"{args.data_root}/{args.dataset}/valHR"
+        val_lr_root = f"{args.data_root}/{args.dataset}/valLR"
+    else:
+        train_hr_root=f"/content/dataset/HR"
+        train_lr_root=f"/content/dataset/LR"
+        val_hr_root=f"/content/dataset/valHR"
+        val_hr_root=f"/content/dataset/valLR"
 
     train_ds = PairedVSRSeqDataset(
         train_lr_root,

@@ -58,7 +58,7 @@ def setup_logger(log_path: str) -> logging.Logger:
     return logger
 
 
-def _save_lr_aug_batch(lr, out_dir, step, *, max_save=16, nrow=8, upscale_to=None):
+def _save_lr_aug_batch(lr, out_dir, step, *, max_save=8, nrow=4, upscale_to=None):
     """Save a grid of LR (and optionally bicubic-upscaled LR) for degradation debugging."""
     os.makedirs(out_dir, exist_ok=True)
     B = min(lr.size(0), max_save)
@@ -129,6 +129,7 @@ def rename_old_expfolder(exp_name):
 
 def parse_args():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", type=str, required=True, default="local", choices=["local", "colab"], help="colab or local")
     ap.add_argument("--data_root", type=str, default="data")
     ap.add_argument("--expname", type=str, required=True, help="experiment name")
     ap.add_argument("--dataset", type=str, required=True, help="dataset name under data/, e.g., datasetname")
@@ -189,11 +190,11 @@ def parse_args():
 # --- debug: save degraded LR batches ---
     ap.add_argument("--save_lr_augs", action="store_true",
                     help="save some augmented LR tiles to disk for debugging")
-    ap.add_argument("--lr_aug_save_every_ckpts", type=int, default=2,
+    ap.add_argument("--lr_aug_save_every_ckpts", type=int, default=1,
                     help="save LR-aug samples every N checkpoints (validation+save events)")
-    ap.add_argument("--lr_aug_max_save", type=int, default=16,
+    ap.add_argument("--lr_aug_max_save", type=int, default=8,
                     help="max tiles to save from a batch")
-    ap.add_argument("--lr_aug_nrow", type=int, default=8,
+    ap.add_argument("--lr_aug_nrow", type=int, default=4,
                     help="grid nrow for saved LR tiles")
 
     # pretrained / resume
@@ -203,7 +204,7 @@ def parse_args():
     # validation viz
     ap.add_argument("--val_save_dir", type=str, default="val_vis_gan")
     ap.add_argument("--val_save_every", type=int, default=1000)
-    ap.add_argument("--val_max_save", type=int, default=4)
+    ap.add_argument("--val_max_save", type=int, default=16)
 
     # validation degradation (optional second validation track)
     ap.add_argument("--val_degrade_prob", type=float, default=1.0,
@@ -232,12 +233,21 @@ def main():
     logger = setup_logger(f"{exp_dir}/train.log")
     logger.info(f"Experiment: {args.expname} | dataset: {args.dataset} | device: {device}")
     logger.info("Args: " + " ".join([f"{k}={v}" for k, v in sorted(vars(args).items())]))
+    #copy current deg-presets
+    shutil.copy("degrade_presets.py", os.path.join(exp_dir, "degrade_presets.py"))
 
     # -------------------
     # Data (HR-only tiles)
     # -------------------
+    if args.host=="local":
+            hr_dir=f"{args.data_root}/{args.dataset}/HR"
+            valhr_dir=f"{args.data_root}/{args.dataset}/valHR"
+    else:
+        hr_dir=f"/content/dataset/HR"
+        valhr_dir=f"/content/dataset/valHR"
+
     train_ds = UnpairedSISRDataset(
-        hr_dir=f"{args.data_root}/{args.dataset}/HR",
+        hr_dir=hr_dir,
         hr_crop_size=args.hr_crop,
         scale=args.scale,
         crop_mode=args.crop_mode,
@@ -255,7 +265,7 @@ def main():
     #  - always run a clean-LR validation (stable SR quality tracking)
     #  - optionally run a *degraded-LR* validation (robustness tracking), made deterministic via seed+index
     val_ds_clean = UnpairedSISRDataset(
-        hr_dir=f"{args.data_root}/{args.dataset}/valHR",
+        hr_dir=valhr_dir,
         hr_crop_size=args.hr_crop,
         scale=args.scale,
         crop_mode="center",
