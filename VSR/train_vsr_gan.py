@@ -308,7 +308,7 @@ def main():
         train_hr_root=f"/content/dataset/HR"
         train_lr_root=f"/content/dataset/LR"
         val_hr_root=f"/content/dataset/valHR"
-        val_hr_root=f"/content/dataset/valLR"
+        val_lr_root=f"/content/dataset/valLR"
 
     train_ds = PairedVSRSeqDataset(
         train_lr_root,
