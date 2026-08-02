@@ -278,7 +278,7 @@ def main():
     val_ds_deg = None
     if args.val_degrade_prob and args.val_degrade_prob > 0:
         val_ds_deg = UnpairedSISRDataset(
-            hr_dir=f"{args.data_root}/{args.dataset}/valHR",
+            hr_dir=valhr_dir,
             hr_crop_size=args.hr_crop,
             scale=args.scale,
             crop_mode="center",
