@@ -1,1 +1,1 @@
-python infer_sisr_gan_unet.py --ckpt "models/MemoriesDegTesttrial1-72k.pt" --batch 2 --channels_last --out_ext png --webp_quality 95 --async_save
+python infer_sisr_gan_unet.py --ckpt "models/augtest_lightlinestrial-18k.pt" --batch 3 --channels_last --out_ext png --webp_quality 95 --async_save

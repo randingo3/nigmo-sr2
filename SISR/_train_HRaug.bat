@@ -1,2 +1,2 @@
-python train_sisr_gan_hronly.py --host local --expname augtest_unet_2 --scale 2 --data_root data --dataset augtest --arch blindsr_unet --model_preset small --hr_crop 256 --crop_mode random --batch_size 12 --steps 40000 --val_every 200 --save_lr_augs --degrade_pad_hr 12 --n_feats 128 --kernelsize 3
+python train_sisr_gan_hronly.py --host local --expname augtest_lightlinestrial --scale 2 --data_root data --dataset augtest_lightlinestrial --arch blindsr_unet --model_preset small --hr_crop 256 --crop_mode random --batch_size 12 --steps 40000 --val_every 200 --save_lr_augs --degrade_pad_hr 12 --n_feats 128 --kernelsize 3
 pause

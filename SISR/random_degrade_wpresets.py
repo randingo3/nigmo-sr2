@@ -53,287 +53,23 @@ def _should_apply(step: Dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------
-# Echo helpers
+# Shared filters
 # ---------------------------------------------------------
 
-
-def place_on_canvas(img_rgba, canvas_w, canvas_h, dx):
-    h, w = img_rgba.shape[:2]
-    canvas = np.zeros((canvas_h, canvas_w, 4), dtype=np.float32)
-
-    x = (canvas_w - w) // 2 + dx
-    y = 0
-
-    x0 = max(x, 0)
-    y0 = max(y, 0)
-    x1 = min(x + w, canvas_w)
-    y1 = min(y + h, canvas_h)
-
-    if x1 > x0 and y1 > y0:
-        sx0 = x0 - x
-        sy0 = y0 - y
-        sx1 = sx0 + (x1 - x0)
-        sy1 = sy0 + (y1 - y0)
-        canvas[y0:y1, x0:x1, :] = img_rgba[sy0:sy1, sx0:sx1, :]
-
-    return canvas
-
-
-
-def composite_normal(top_rgb, bottom_rgb, alpha):
-    return top_rgb * alpha + bottom_rgb * (1.0 - alpha)
-
-
-
-def composite_darken(top_rgb, bottom_rgb, alpha):
-    darkened = np.minimum(top_rgb, bottom_rgb)
-    return darkened * alpha + bottom_rgb * (1.0 - alpha)
-
-
-
-def apply_echo_effect(img, echo_radius, echo_opacity, darken_opacity):
-    base_img = img.convert("RGBA")
-    w, h = base_img.size
-
-    base_rgba = np.array(base_img, dtype=np.float32) / 255.0
-    base_canvas = place_on_canvas(base_rgba, w, h, dx=0)
-    result_rgb = base_canvas[..., :3]
-
-    small_shift = int(round(echo_radius))
-    large_shift = small_shift * 2
-    opacity_small = float(echo_opacity) * 0.11
-    opacity_large = float(echo_opacity) * 0.035
-
-    left_small = place_on_canvas(base_rgba, w, h, dx=-small_shift)[..., :3]
-    right_small = place_on_canvas(base_rgba, w, h, dx=small_shift)[..., :3]
-    left_large = place_on_canvas(base_rgba, w, h, dx=-large_shift)[..., :3]
-    right_large = place_on_canvas(base_rgba, w, h, dx=large_shift)[..., :3]
-
-    result_rgb = composite_normal(left_small, result_rgb, opacity_small)
-    result_rgb = composite_normal(right_small, result_rgb, opacity_small)
-    result_rgb = composite_normal(left_large, result_rgb, opacity_large)
-    result_rgb = composite_normal(right_large, result_rgb, opacity_large)
-    result_rgb = composite_darken(base_canvas[..., :3], result_rgb, float(darken_opacity))
-
-    out_rgba = np.concatenate([np.clip(result_rgb, 0.0, 1.0), (base_canvas[..., 3:4] > 0).astype(np.float32)], axis=-1)
-    return Image.fromarray((out_rgba * 255).astype(np.uint8), mode="RGBA").convert("RGB")
-
-
-# ---------------------------------------------------------
-# Filters
-# ---------------------------------------------------------
-
-
-def blend_lighten(base_rgb, top_rgb, alpha):
-    lightened = np.maximum(base_rgb, top_rgb)
-    return base_rgb * (1.0 - alpha) + lightened * alpha
-
-
-
-def apply_lighten_bloom(img, blur_radius, strength):
-    base = np.array(img.convert("RGB"), dtype=np.float32) / 255.0
-    top = np.array(img.filter(ImageFilter.GaussianBlur(float(blur_radius))).convert("RGB"), dtype=np.float32) / 255.0
-    out = blend_lighten(base, top, float(strength))
-    out = np.clip(out, 0.0, 1.0)
-    return Image.fromarray((out * 255).astype(np.uint8), mode="RGB")
-
-
-
-def shift_channel(channel_img, axis, shift):
-    if shift == 0:
-        return channel_img
-
-    arr = np.array(channel_img)
-    h, w = arr.shape
-
-    if axis == "h":
-        if shift > 0:
-            arr[:, shift:] = arr[:, :-shift]
-            arr[:, :shift] = arr[:, [0]]
-        else:
-            s = -shift
-            arr[:, :-s] = arr[:, s:]
-            arr[:, -s:] = arr[:, [-1]]
-    else:
-        if shift > 0:
-            arr[shift:, :] = arr[:-shift, :]
-            arr[:shift, :] = arr[[0], :]
-        else:
-            s = -shift
-            arr[:-s, :] = arr[s:, :]
-            arr[-s:, :] = arr[[-1], :]
-
-    return Image.fromarray(arr, mode="L")
-
-
-
-def degrade_chroma(img, blur_radius, axis, shift):
-    ycbcr = img.convert("YCbCr")
-    y, cb, cr = ycbcr.split()
-    cb = cb.filter(ImageFilter.GaussianBlur(float(blur_radius)))
-    cr = cr.filter(ImageFilter.GaussianBlur(float(blur_radius)))
-    cb = shift_channel(cb, axis, int(round(shift)))
-    cr = shift_channel(cr, axis, int(round(shift)))
-    return Image.merge("YCbCr", (y, cb, cr)).convert("RGB")
-
-
-
-def maybe_vertical_smear(img, radius):
-    arr = np.array(img).astype(np.float32)
-    h, w, c = arr.shape
-    radius = int(radius)
-    out = np.empty_like(arr)
-    for y in range(h):
-        y0 = max(0, y - radius)
-        y1 = min(h, y + radius + 1)
-        out[y, :, :] = arr[y0:y1, :, :].mean(axis=0)
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
-
-
-def horizontal_smear(img, radius):
-    arr = np.array(img).astype(np.float32)
-    h, w, c = arr.shape
-    radius = int(radius)
-    out = np.empty_like(arr)
-
-    for x in range(w):
-        x0 = max(0, x - radius)
-        x1 = min(w, x + radius + 1)
-        out[:, x, :] = arr[:, x0:x1, :].mean(axis=1)
-
-    return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
-
-
-def jpeg_roundtrip(img, quality):
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=int(round(quality)), subsampling=2)
-    buf.seek(0)
-    out = Image.open(buf)
-    out.load()
-    return out.convert("RGB")
-
-
-
-def directional_emboss(img, direction="left", strength=0.75):
-    translate_x = float(strength) * 2.0
-    if direction == "right":
-        translate_x = -translate_x
-
-    base_kernel = np.zeros((5, 5), dtype=np.float32)
-    base_kernel[2, :] = np.array([-5.0, -2.0, 0.0, 2.0, 5.0], dtype=np.float32)
-    kernel = base_kernel if direction == "right" else -base_kernel
-
-    arr = np.array(img).astype(np.float32)
-    h, w, c = arr.shape
-    pad = 2
-    padded = np.pad(arr, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
-    conv = np.zeros_like(arr, dtype=np.float32)
-
-    for dy in range(5):
-        for dx in range(5):
-            k = kernel[dy, dx]
-            if k != 0.0:
-                conv += k * padded[dy:dy + h, dx:dx + w, :]
-
-    conv *= 0.25
-    conv = np.clip(conv, -24, 24)
-
-    out = np.clip(arr + float(strength) * conv, 0, 255).astype(np.uint8)
-    out_img = Image.fromarray(out, mode="RGB")
-
-    out_img = out_img.transform(
-        out_img.size,
-        Image.Transform.AFFINE,
-        (1, 0, translate_x, 0, 1, 0),
-        resample=Image.Resampling.BICUBIC,
-    )
-
-    return out_img
-
-
-
-def directional_halo(img, direction="left", blur_radius=1.8, shift=2.0, strength=0.5, clip_value=24.0, darken=1.0, brighten=1.0):
-    base = np.array(img).astype(np.float32)
-    shifted = img.filter(ImageFilter.GaussianBlur(float(blur_radius))).transform(
-        img.size,
-        Image.Transform.AFFINE,
-        (1, 0, float(shift) if direction == "left" else -float(shift), 0, 1, 0),
-        resample=Image.Resampling.BICUBIC,
-    )
-    shifted_arr = np.array(shifted).astype(np.float32)
-    edge = base - shifted_arr
-    pos = np.clip(edge, 0.0, float(clip_value)) * float(brighten)
-    neg = np.clip(edge, -float(clip_value), 0.0) * float(darken)
-    out = np.clip(base + float(strength) * (pos + neg), 0, 255).astype(np.uint8)
-    return Image.fromarray(out, mode="RGB")
-
-
-
-def apply_chromatic_aberration(img, channel="r", axis="x", strength=1.0, compensation_ratio=1.0 / 3.0):
-    arr = np.array(img.convert("RGB"), dtype=np.uint8)
-    h, w, _ = arr.shape
-    idx = {"r": 0, "g": 1, "b": 2}[str(channel).lower()]
-
-    channel_img = Image.fromarray(arr[:, :, idx], mode="L")
-    s = float(strength)
-
-    if axis == "x":
-        shifted = channel_img.transform(
-            channel_img.size,
-            Image.Transform.AFFINE,
-            (1, 0, s, 0, 1, 0),
-            resample=Image.Resampling.BICUBIC,
-        )
-        arr[:, :, idx] = np.array(shifted, dtype=np.uint8)
-        out = Image.fromarray(arr, mode="RGB")
-        compensation_x = -s * float(compensation_ratio)
-        return out.transform(
-            out.size,
-            Image.Transform.AFFINE,
-            (1, 0, compensation_x, 0, 1, 0),
-            resample=Image.Resampling.BICUBIC,
-        )
-
-    if axis == "y":
-        shifted = channel_img.transform(
-            channel_img.size,
-            Image.Transform.AFFINE,
-            (1, 0, 0, 0, 1, -s),
-            resample=Image.Resampling.BICUBIC,
-        )
-        arr[:, :, idx] = np.array(shifted, dtype=np.uint8)
-        out = Image.fromarray(arr, mode="RGB")
-        compensation_y = s * float(compensation_ratio)
-        return out.transform(
-            out.size,
-            Image.Transform.AFFINE,
-            (1, 0, 0, 0, 1, compensation_y),
-            resample=Image.Resampling.BICUBIC,
-        )
-
-    cx = (w - 1) / 2.0
-    cy = (h - 1) / 2.0
-    if axis == "z":
-        sx = sy = 1.0 + s
-    elif axis == "sx":
-        sx, sy = 1.0 + s, 1.0
-    elif axis == "sy":
-        sx, sy = 1.0, 1.0 + s
-    else:
-        return img
-
-    sx = max(0.05, sx)
-    sy = max(0.05, sy)
-    tx = cx - sx * cx
-    ty = cy - sy * cy
-    transformed = channel_img.transform(
-        channel_img.size,
-        Image.Transform.AFFINE,
-        (sx, 0, tx, 0, sy, ty),
-        resample=Image.Resampling.BICUBIC,
-    )
-    arr[:, :, idx] = np.array(transformed, dtype=np.uint8)
-    return Image.fromarray(arr, mode="RGB")
+from degrade_filters import (
+    RESAMPLE_MAP,
+    apply_chroma_overshoot,
+    apply_chromatic_aberration,
+    apply_echo_effect,
+    apply_lighten_bloom,
+    degrade_chroma,
+    directional_emboss,
+    directional_halo,
+    horizontal_smear,
+    jpeg_roundtrip,
+    maybe_vertical_smear,
+    vertical_smear,
+)
 
 
 # ---------------------------------------------------------
@@ -402,6 +138,17 @@ def apply_step(img: Image.Image, step: Dict[str, Any], log: Dict[str, Any], out_
     if op == "chroma":
         log.setdefault("ops", []).append(f"chroma({step['axis']},{step['shift']})")
         return degrade_chroma(img, step["blur_radius"], step["axis"], step["shift"])
+
+    if op == "chroma_overshoot":
+        log.setdefault("ops", []).append(
+            f"chroma_overshoot({step['edge_threshold']},{step['edge_radius']},{step['saturation_boost']})"
+        )
+        return apply_chroma_overshoot(
+            img,
+            edge_threshold=step.get("edge_threshold", 24),
+            edge_radius=step.get("edge_radius", 2.0),
+            saturation_boost=step.get("saturation_boost", 1.8),
+        )
 
     if op == "chromatic_aberration":
         log.setdefault("ops", []).append(f"chromatic_aberration({step['channel']},{step['axis']},{step['strength']})")
