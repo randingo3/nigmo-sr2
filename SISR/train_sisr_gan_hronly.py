@@ -234,7 +234,7 @@ def main():
     logger.info(f"Experiment: {args.expname} | dataset: {args.dataset} | device: {device}")
     logger.info("Args: " + " ".join([f"{k}={v}" for k, v in sorted(vars(args).items())]))
     #copy current deg-presets
-    shutil.copy("degrade_presets.py", os.path.join(exp_dir, "degrade_presets.py"))
+    shutil.copy("degradation_modules/degrade_presets.py", os.path.join(exp_dir, "degrade_presets.py"))
 
     # -------------------
     # Data (HR-only tiles)

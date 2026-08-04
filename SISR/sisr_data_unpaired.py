@@ -28,7 +28,7 @@ from PIL import Image, ImageEnhance
 import torch
 from torch.utils.data import Dataset
 
-from sisr_random_degrade import degrade_from_hr
+from degradation_modules.sisr_random_degrade import degrade_from_hr
 
 IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 

@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageFilter
 
-from degrade_presets import PRESETS
+from .degrade_presets import PRESETS
 
 INPUT_PATH = "min_000001.png"
 OUTPUT_PATTERN = "output_{:02d}.jpg"
@@ -56,7 +56,7 @@ def _should_apply(step: Dict[str, Any]) -> bool:
 # Shared filters
 # ---------------------------------------------------------
 
-from degrade_filters import (
+from .degrade_filters import (
     RESAMPLE_MAP,
     apply_chroma_overshoot,
     apply_chromatic_aberration,

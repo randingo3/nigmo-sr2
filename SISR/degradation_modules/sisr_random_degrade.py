@@ -23,7 +23,7 @@ import numpy as np
 from PIL import Image
 
 # Import the in-memory pipeline (already preserves pre-ops -> resize -> post-ops)
-from random_degrade_wpresets import degrade_for_sisr  # type: ignore
+from .random_degrade_wpresets import degrade_for_sisr  # type: ignore
 
 import random as _py_random
 

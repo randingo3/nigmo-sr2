@@ -69,7 +69,7 @@ BUILTIN_PRESETS = {
 }
 
 
-from degradation_modules.degrade_filters import (
+from degrade_filters import (
     RESAMPLE_MAP,
     apply_chroma_overshoot,
     apply_chromatic_aberration,
