@@ -288,7 +288,7 @@ def main():
     # val viz
     ap.add_argument('--val_save_dir', type=str, default='val_vis_vsr')
     ap.add_argument('--val_save_every', type=int, default=2000)
-    ap.add_argument('--val_max_save', type=int, default=24)
+    ap.add_argument('--val_max_save', type=int, default=30)
     ap.add_argument("--val_crop", type=int, default=0, help="HR crop size for validation; 0 = full frame")
     ap.add_argument('--lpips', action='store_true')
 
