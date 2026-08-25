@@ -1,5 +1,5 @@
 # vsr_infer_fast.py (updated for PropVSRNet / vsr_model.py)
-import os, sys, argparse, shutil, subprocess, math
+import os, sys, argparse, subprocess, math
 from collections import deque
 from typing import List
 import torch
@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 
 # UPDATED: import from vsr_model.py
-from vsr_model import VSRNet, PropVSRNet, warp_with_flow
+from vsr_model import VSRNet, PropVSRNet, warp_with_flow, make_base_grid
 
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 IMG_EXTS   = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
@@ -62,6 +62,63 @@ def setup_model(model: torch.nn.Module, device: torch.device, precision: str):
     model.eval()
     return model
 
+def maybe_compile_model(model: torch.nn.Module, device: torch.device, mode: str = "off", force: bool = False):
+    """Optionally compile the hot PropVSR/VSR submodules.
+
+    On current PyTorch, ``max-autotune`` enables CUDA Graphs by default.
+    PropVSR intentionally keeps feature/flow/hidden-state tensors alive across
+    repeated calls to separately compiled submodules, which is incompatible
+    with CUDA Graph output-storage reuse unless those outputs are cloned.
+    ``max-autotune-no-cudagraphs`` keeps the autotuning but avoids that copy/
+    lifetime problem and is therefore the recommended mode for this script.
+
+    On native Windows we now probe for an importable Triton installation
+    (e.g. triton-windows) instead of unconditionally requiring --compile_force.
+    ``--compile_force`` remains available to bypass the probe.
+    """
+    mode = (mode or "off").lower()
+    if mode == "off":
+        return model
+    if not hasattr(torch, "compile"):
+        print("[compile] torch.compile is unavailable in this PyTorch build; continuing eager.")
+        return model
+    if device.type != "cuda":
+        print("[compile] requested, but CUDA is not active; continuing eager.")
+        return model
+
+    if sys.platform == "win32" and not force:
+        try:
+            import triton  # noqa: F401
+            print(f"[compile] native Windows Triton detected (version {getattr(triton, '__version__', 'unknown')}).")
+        except Exception as e:
+            print("[compile] native Windows + CUDA detected, but Triton could not be imported.")
+            print(f"[compile] Triton import error: {type(e).__name__}: {e}")
+            print("[compile] continuing eager; use --compile_force only if you know your backend is usable.")
+            return model
+
+    if mode == "max-autotune" and isinstance(model, PropVSRNet):
+        print("[compile] WARNING: max-autotune enables CUDA Graphs by default.")
+        print("[compile] PropVSR keeps outputs alive across repeated compiled submodule calls,")
+        print("[compile] which can trigger 'CUDAGraphs ... overwritten by a subsequent run'.")
+        print("[compile] Recommended: --compile_mode max-autotune-no-cudagraphs")
+
+    compile_mode = None if mode == "default" else mode
+    names = ["feat", "trunk", "flow", "fuse_fwd", "fuse_bwd", "fuse_center"]
+    compiled = []
+    try:
+        for name in names:
+            mod = getattr(model, name, None)
+            if mod is None:
+                continue
+            kwargs = {} if compile_mode is None else {"mode": compile_mode}
+            setattr(model, name, torch.compile(mod, **kwargs))
+            compiled.append(name)
+        print(f"[compile] wrapped: {', '.join(compiled) if compiled else 'no matching submodules'} | mode={mode}")
+        print("[compile] first inference at each new shape may be much slower due to compilation.")
+    except Exception as e:
+        print(f"[compile] setup failed ({type(e).__name__}: {e}); continuing with whatever remained eager.")
+    return model
+
 def to_tensor(img: np.ndarray, pin: bool = True) -> torch.Tensor:
     if img.dtype != np.uint8:
         img = np.clip(img, 0, 255).astype(np.uint8)
@@ -81,6 +138,15 @@ def tensor_to_image(t: torch.Tensor) -> Image.Image:
     if t.dim() == 4: t = t[0]
     arr = (t.permute(1, 2, 0).numpy() * 255.0 + 0.5).astype(np.uint8)
     return Image.fromarray(arr, mode="RGB")
+
+def tensor_to_rgb24_bytes(t: torch.Tensor) -> bytes:
+    """Convert one CPU SR tensor to packed RGB24 bytes for an FFmpeg pipe."""
+    t = t.clamp(0, 1).detach().cpu()
+    if t.dim() == 4:
+        t = t[0]
+    # Convert to uint8 in torch first so NumPy never has to handle float16.
+    u8 = (t.permute(1, 2, 0) * 255.0 + 0.5).to(torch.uint8).contiguous()
+    return u8.numpy().tobytes()
 
 def _extract_g_state(obj):
     if isinstance(obj, dict):
@@ -176,53 +242,69 @@ def _vsr_forward_from_feats(model: VSRNet, feats: List[torch.Tensor]) -> torch.T
     out = model.tail(model.ups(h))
     return out
 
-def _prop_forward_from_cached(model: PropVSRNet, lr_stack: List[torch.Tensor], feats: List[torch.Tensor]) -> torch.Tensor:
-    K = len(lr_stack)
+def _prop_forward_from_cached(model: PropVSRNet, feats: List[torch.Tensor],
+                              fwd_flows: List[torch.Tensor], bwd_flows: List[torch.Tensor],
+                              base_grid: torch.Tensor) -> torch.Tensor:
+    """PropVSR center reconstruction using cached features, flows and sampling grid.
+
+    Only propagation states that can reach the center are evaluated.  States
+    beyond the center are never consumed by ``fuse_center`` and therefore do
+    not affect the output.
+
+    Flow cache convention for each adjacent pair i,i+1:
+      fwd_flows[i] = flow(frame[i],   frame[i+1])
+      bwd_flows[i] = flow(frame[i+1], frame[i])
+    """
+    K = len(feats)
     c = K // 2
+    if len(fwd_flows) != K - 1 or len(bwd_flows) != K - 1:
+        raise ValueError("flow cache must contain K-1 adjacent flow pairs")
 
-    # forward propagation
+    # Forward propagation: 0 -> ... -> center only.
     h = torch.zeros_like(feats[0])
-    h_fwd = []
-    for t in range(K):
+    for t in range(c + 1):
         if t > 0:
-            f = model.flow(lr_stack[t - 1], lr_stack[t])
-            h = warp_with_flow(h, f)
+            h = warp_with_flow(h, fwd_flows[t - 1], base_grid)
         h = model.fuse_fwd(torch.cat([feats[t], h], dim=1))
-        h_fwd.append(h)
+    h_fwd_c = h
 
-    # backward propagation
+    # Backward propagation: K-1 -> ... -> center only.
     h = torch.zeros_like(feats[0])
-    h_bwd = [None] * K
-    for t in range(K - 1, -1, -1):
+    for t in range(K - 1, c - 1, -1):
         if t < K - 1:
-            f = model.flow(lr_stack[t + 1], lr_stack[t])
-            h = warp_with_flow(h, f)
+            h = warp_with_flow(h, bwd_flows[t], base_grid)
         h = model.fuse_bwd(torch.cat([feats[t], h], dim=1))
-        h_bwd[t] = h
+    h_bwd_c = h
 
-    fused = model.fuse_center(torch.cat([feats[c], h_fwd[c], h_bwd[c]], dim=1))
+    fused = model.fuse_center(torch.cat([feats[c], h_fwd_c, h_bwd_c], dim=1))
     out_feat = model.trunk(fused) + fused
-    out = model.tail(model.ups(out_feat))
-    return out
+    return model.tail(model.ups(out_feat))
 
 @torch.inference_mode()
 def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: int, precision: str) -> List[torch.Tensor]:
     """
-    frames_cpu: list of [1,3,H,W] CPU tensors (pinned). Returns SR tensors on CPU.
-    Uses feature caching: only the new frame's features are computed each step.
+    frames_cpu: list of [1,3,H,W] CPU tensors (normally pinned).
+
+    Optimizations:
+      * frame features are cached across overlapping windows;
+      * PropVSR adjacent flows are cached and only the two new edge flows are
+        computed after each one-frame slide;
+      * one normalized warp base grid is reused for the entire fixed-resolution
+        sequence/segment;
+      * PropVSR propagation stops once each direction reaches the center.
     """
     if len(frames_cpu) == 0:
         return []
+    if T % 2 != 1:
+        raise ValueError("T must be odd")
     r = T // 2
 
-    # mirror pad
+    # Preserve the script's existing edge behavior: repeat first/last frames.
     left = [frames_cpu[0] for _ in range(r)]
     right = [frames_cpu[-1] for _ in range(r)]
     seq = left + frames_cpu + right
 
     out_list: List[torch.Tensor] = []
-
-    # Move first window to GPU
     gpu_frames: deque = deque(maxlen=T)
     feats: deque = deque(maxlen=T)
 
@@ -230,15 +312,29 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
         x = seq[i].to(device, non_blocking=True).to(memory_format=torch.channels_last)
         gpu_frames.append(x)
 
+    is_prop = isinstance(model, PropVSRNet)
+    fwd_flows: deque = deque(maxlen=max(T - 1, 1))
+    bwd_flows: deque = deque(maxlen=max(T - 1, 1))
+    base_grid = None
+
     with _autocast_ctx(device, precision):
         for x in list(gpu_frames):
-            feats.append(model.feat(x))  # cached feature extraction
+            feats.append(model.feat(x))
 
-    # main loop
+        if is_prop:
+            # The grid dtype should match propagated feature tensors.
+            base_grid = make_base_grid(feats[0])
+            gf = list(gpu_frames)
+            for i in range(T - 1):
+                fwd_flows.append(model.flow(gf[i], gf[i + 1]))
+                bwd_flows.append(model.flow(gf[i + 1], gf[i]))
+
     for t in range(len(frames_cpu)):
         with _autocast_ctx(device, precision):
-            if isinstance(model, PropVSRNet):
-                sr = _prop_forward_from_cached(model, list(gpu_frames), list(feats))
+            if is_prop:
+                sr = _prop_forward_from_cached(
+                    model, list(feats), list(fwd_flows), list(bwd_flows), base_grid
+                )
             else:
                 sr = _vsr_forward_from_feats(model, list(feats))
 
@@ -246,10 +342,20 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
 
         if t < len(frames_cpu) - 1:
             nxt = seq[t + T].to(device, non_blocking=True).to(memory_format=torch.channels_last)
+            old_last = gpu_frames[-1]
             with _autocast_ctx(device, precision):
                 nxt_feat = model.feat(nxt)
+                if is_prop:
+                    # All interior adjacent flows remain valid after the window
+                    # slides; append just the new right-edge pair in each direction.
+                    fwd_new = model.flow(old_last, nxt)
+                    bwd_new = model.flow(nxt, old_last)
+
             gpu_frames.append(nxt)
             feats.append(nxt_feat)
+            if is_prop:
+                fwd_flows.append(fwd_new)
+                bwd_flows.append(bwd_new)
 
     return out_list
 
@@ -257,81 +363,77 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
 # IO / encoding
 # ------------------------
 
-def write_video_utvideo_rgb24(frames_dir: str, fps: float, out_path: str):
+def open_ffmpeg_utvideo_pipe(fps: float, width: int, height: int, out_path: str):
+    """Open FFmpeg accepting raw RGB24 frames on stdin and writing UTVideo."""
     cmd = [
         "ffmpeg", "-y",
+        "-f", "rawvideo",
+        "-pix_fmt", "rgb24",
+        "-s:v", f"{width}x{height}",
         "-framerate", f"{fps:.06f}",
-        "-i", os.path.join(frames_dir, "%06d.png"),
+        "-i", "pipe:0",
+        "-an",
         "-c:v", "utvideo",
         "-pix_fmt", "rgb24",
-        out_path
+        out_path,
     ]
     print("[ffmpeg]", " ".join(cmd))
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if res.returncode != 0:
-        print(res.stderr.decode("utf-8"))
-        raise RuntimeError("ffmpeg failed to encode UTVideo AVI.")
+    # Inherit stderr so FFmpeg can continuously drain diagnostics without a
+    # PIPE-buffer deadlock on long videos.
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=None)
 
-def process_video(model, device, T, in_path, out_path, tmp_root, max_seq_len=0, precision="fp16"):
+
+def process_video(model, device, T, in_path, out_path, max_seq_len=0, precision="fp16"):
     if not check_ffmpeg():
         raise RuntimeError("ffmpeg not found. Please install ffmpeg to write UTVideo .avi.")
     cap, fps, w, h, n = open_video_reader(in_path)
     print(f"[video] {os.path.basename(in_path)} | {w}x{h} | {fps:.3f} fps | {n} frames")
 
+    scale = int(getattr(model, "scale", 1))
+    out_w, out_h = w * scale, h * scale
+    ff = open_ffmpeg_utvideo_pipe(fps, out_w, out_h, out_path)
+
     seg_size = max_seq_len if max_seq_len and max_seq_len > 0 else n
-    seg_count = int(math.ceil(n / float(seg_size)))
-    seg_paths = []
+    if seg_size <= 0:
+        seg_size = 1 << 30  # tolerate containers that report unknown frame_count
     global_frame_idx = 0
     start_time = time.time()
 
-    for seg_idx in range(seg_count):
-        frames_cpu: List[torch.Tensor] = []
-        needed = min(seg_size, n - global_frame_idx)
-        for _ in range(needed):
-            fr = read_next_frame(cap)
-            if fr is None: break
-            frames_cpu.append(to_tensor(fr, pin=True))
-            global_frame_idx += 1
-        if not frames_cpu: break
+    try:
+        while True:
+            frames_cpu: List[torch.Tensor] = []
+            for _ in range(seg_size):
+                fr = read_next_frame(cap)
+                if fr is None:
+                    break
+                frames_cpu.append(to_tensor(fr, pin=True))
+                global_frame_idx += 1
 
-        sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
+            if not frames_cpu:
+                break
 
-        seg_dir = os.path.join(tmp_root, f"seg_{seg_idx:03d}")
-        if os.path.isdir(seg_dir):
-            shutil.rmtree(seg_dir)
-        os.makedirs(seg_dir, exist_ok=True)
+            sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
+            for sr in sr_frames:
+                try:
+                    ff.stdin.write(tensor_to_rgb24_bytes(sr))
+                except BrokenPipeError as e:
+                    raise RuntimeError("ffmpeg pipe closed while writing raw RGB frames") from e
 
-        with ThreadPoolExecutor(max_workers=max(1, os.cpu_count() // 2)) as pool:
-            futs = []
-            for i, sr in enumerate(sr_frames):
-                path = os.path.join(seg_dir, f"{i:06d}.png")
-                futs.append(pool.submit(lambda im_t, p: tensor_to_image(im_t).save(p), sr, path))
-            for f in as_completed(futs):
-                f.result()
+            if len(frames_cpu) < seg_size:
+                break
+    finally:
+        cap.release()
+        if ff.stdin is not None:
+            try:
+                ff.stdin.close()
+            except Exception:
+                pass
 
-        seg_out = os.path.join(tmp_root, f"seg_{seg_idx:03d}.avi")
-        write_video_utvideo_rgb24(seg_dir, fps, seg_out)
-        seg_paths.append(seg_out)
+    rc = ff.wait()
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg failed with exit code {rc}")
 
-    cap.release()
-
-    if len(seg_paths) == 1:
-        shutil.move(seg_paths[0], out_path)
-        print(f"[done] wrote {out_path} | total {time.time() - start_time:.2f}s")
-        return
-
-    concat_list = os.path.join(tmp_root, "concat.txt")
-    with open(concat_list, "w") as f:
-        for p in seg_paths:
-            f.write(f"file '{os.path.abspath(p)}'\n")
-    cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", out_path]
-    print("[ffmpeg]", " ".join(cmd))
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if res.returncode != 0:
-        print(res.stderr.decode("utf-8"))
-        raise RuntimeError("ffmpeg concat failed.")
-    print(f"[done] wrote {out_path}")
-    print(f"--- {time.time() - start_time:.2f} seconds ---")
+    print(f"[done] wrote {out_path} | {global_frame_idx} frames | total {time.time() - start_time:.2f}s")
 
 @torch.inference_mode()
 def process_image_sequence(model, device, T, in_seq_dir, out_seq_dir, out_ext, precision="fp16"):
@@ -379,6 +481,11 @@ def main():
     ap.add_argument("--out_img_ext", type=str, default="png", choices=["png","webp"])
     ap.add_argument("--max_seq_len", type=int, default=0, help="Optional: segment size for very long videos")
     ap.add_argument("--precision", type=str, default="fp16", choices=["fp32","fp16","bf16"], help="Inference precision")
+    ap.add_argument("--compile_mode", type=str, default="off",
+                    choices=["off", "default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"],
+                    help="torch.compile mode; max-autotune-no-cudagraphs is recommended for PropVSR")
+    ap.add_argument("--compile_force", action="store_true",
+                    help="Attempt torch.compile even on native Windows CUDA")
     args = ap.parse_args()
 
     use_cuda = torch.cuda.is_available() and args.device == "cuda"
@@ -386,6 +493,7 @@ def main():
 
     G = load_generator(args.weights, device, args.scale, args.n_feats, args.n_resblocks,
                        args.align_feats, args.T, args.temporal_mode, args.precision)
+    G = maybe_compile_model(G, device, args.compile_mode, args.compile_force)
 
     lr_root  = args.lr_root
     out_root = ensure_dir(args.out_root)
@@ -394,22 +502,16 @@ def main():
     videos = [p for p in entries if os.path.isfile(p) and is_video(p)]
     seqs   = [p for p in entries if os.path.isdir(p) and any(is_image(os.path.join(p, f)) for f in os.listdir(p))]
 
-    tmp_root = ensure_dir(os.path.join(out_root, "_tmp_vsr"))
     for vp in videos:
         base = os.path.splitext(os.path.basename(vp))[0]
         out_path = os.path.join(out_root, f"{base}.avi")
-        process_video(G, device, args.T, vp, out_path, tmp_root, args.max_seq_len, args.precision)
+        process_video(G, device, args.T, vp, out_path, args.max_seq_len, args.precision)
 
     for sp in seqs:
         name = os.path.basename(sp)
         out_seq = os.path.join(out_root, name)
         ensure_dir(out_seq)
         process_image_sequence(G, device, args.T, sp, out_seq, args.out_img_ext, args.precision)
-
-    try:
-        shutil.rmtree(tmp_root)
-    except Exception:
-        pass
 
     print("[done] Inference complete.")
     

@@ -164,25 +164,35 @@ class LRFlow(nn.Module):
         return torch.tanh(raw) * self.max_norm
 
 
-def warp_with_flow(x, flow):
+def make_base_grid(x):
+    """Create a [1,H,W,2] normalized sampling grid matching ``x``.
+
+    The batch dimension is intentionally 1 so it broadcasts across the batch.
+    Callers that perform repeated warps at one resolution can cache this tensor.
     """
-    x:    [B,C,H,W]
-    flow: [B,2,H,W] in NORMALIZED grid units (dx, dy), compatible with grid_sample
-    """
-    B, C, H, W = x.shape
+    _, _, H, W = x.shape
     yy, xx = torch.meshgrid(
         torch.linspace(-1, 1, H, device=x.device, dtype=x.dtype),
         torch.linspace(-1, 1, W, device=x.device, dtype=x.dtype),
         indexing='ij'
     )
-    base = torch.stack((xx, yy), dim=-1).unsqueeze(0).repeat(B, 1, 1, 1)  # [B,H,W,2]
+    return torch.stack((xx, yy), dim=-1).unsqueeze(0)  # [1,H,W,2]
 
-    # flow is already normalized offsets
-    dx = flow[:, 0:1]  # [B,1,H,W]
-    dy = flow[:, 1:2]
-    grid = torch.stack((base[..., 0] + dx.squeeze(1),
-                        base[..., 1] + dy.squeeze(1)), dim=-1)
 
+def warp_with_flow(x, flow, base_grid=None):
+    """
+    x:         [B,C,H,W]
+    flow:      [B,2,H,W] in NORMALIZED grid units (dx, dy)
+    base_grid: optional cached [1,H,W,2] (or [B,H,W,2]) normalized grid
+
+    Supplying ``base_grid`` avoids rebuilding linspace/meshgrid/stack for every
+    warp.  Omitting it preserves the original standalone behavior.
+    """
+    if base_grid is None:
+        base_grid = make_base_grid(x)
+
+    # [B,2,H,W] -> [B,H,W,2]; base_grid broadcasts over batch.
+    grid = base_grid + flow.permute(0, 2, 3, 1)
     return F.grid_sample(x, grid, mode='bilinear', align_corners=True, padding_mode='border')
 
 
@@ -225,6 +235,9 @@ class PropVSRNet(nn.Module):
         feats = [self.feat(x) for x in lr_stack]
 
         aux = {}
+        # Reuse one sampling grid for every warp in this fixed-size window.
+        base_grid = make_base_grid(feats[0])
+
         # forward propagation
         h = torch.zeros_like(feats[0])
         h_fwd = []
@@ -233,7 +246,7 @@ class PropVSRNet(nn.Module):
             if t > 0:
                 f = self.flow(lr_stack[t - 1], lr_stack[t])
                 fwd_flows[t] = f
-                h = warp_with_flow(h, f)
+                h = warp_with_flow(h, f, base_grid)
             h = self.fuse_fwd(torch.cat([feats[t], h], dim=1))
             h_fwd.append(h)
 
@@ -245,7 +258,7 @@ class PropVSRNet(nn.Module):
             if t < K - 1:
                 f = self.flow(lr_stack[t + 1], lr_stack[t])
                 bwd_flows[t] = f
-                h = warp_with_flow(h, f)
+                h = warp_with_flow(h, f, base_grid)
             h = self.fuse_bwd(torch.cat([feats[t], h], dim=1))
             h_bwd[t] = h
 
