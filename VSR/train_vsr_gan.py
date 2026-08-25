@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from vsr_model import VSRNet, PropVSRNet
+from distill import smart_depth_remap_pretrained
 from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss
 from vsr_discriminator import PatchDiscriminator
 from gan_losses import d_hinge, g_hinge, feature_matching
@@ -281,6 +282,7 @@ def main():
 
     # ckpt / resume
     ap.add_argument('--pretrained', type=str, default=None)
+    ap.add_argument('--distill', action='store_true', help='When --pretrained is deeper than --n_resblocks, initialize the smaller G by remapping its trunk across the full teacher depth (initialization only; no KD steps).')
     ap.add_argument("--load_pretrained_D", action="store_true", help="If set, also load D weights from the pretrained checkpoint (no opt/sched).")
     ap.add_argument('--resume', type=str, default=None)
     ap.add_argument('--exp_name', type=str, default='vsr_gan_exp')
@@ -293,6 +295,9 @@ def main():
     ap.add_argument('--lpips', action='store_true')
 
     args = ap.parse_args()
+
+    if args.distill and not args.pretrained and not args.resume:
+        ap.error("--distill requires --pretrained (unless --resume is being used, in which case distill is ignored).")
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     scaler_G = torch.cuda.amp.GradScaler(enabled=args.amp)
@@ -367,9 +372,34 @@ def main():
         start_step = int(ckpt.get('step', 0))
         best_psnr = float(ckpt.get('val_psnr', -1e9))
         print(f'Resumed @ step {start_step}')
+        if args.distill:
+            print('[distill-init] --resume supplied; --distill is ignored because resume restores an exact training state.')
     else:
         if args.pretrained:
-            load_pretrained_G_flex(G, args.pretrained, device)
+            distill_init_info = None
+            if args.distill:
+                distill_init_info = smart_depth_remap_pretrained(G, args.pretrained)
+                if distill_init_info.get("applied"):
+                    tb = distill_init_info["teacher_blocks"]
+                    sb = distill_init_info["student_blocks"]
+                    print(f"[distill-init] smart depth remap applied: {tb} -> {sb} trunk blocks")
+                    print(f"[distill-init] trunk map: {distill_init_info['depth_map']}")
+                    print(
+                        f"[distill-init] missing={len(distill_init_info['missing'])} "
+                        f"unexpected={len(distill_init_info['unexpected'])}"
+                    )
+                else:
+                    print(
+                        "[distill-init] smart remap not applied: "
+                        f"{distill_init_info.get('reason', 'unknown reason')} "
+                        f"(teacher={distill_init_info.get('teacher_blocks')}, "
+                        f"student={distill_init_info.get('student_blocks')}); "
+                        "falling back to normal pretrained loading."
+                    )
+                    load_pretrained_G_flex(G, args.pretrained, device)
+            else:
+                load_pretrained_G_flex(G, args.pretrained, device)
+
             if args.load_pretrained_D:
                 load_pretrained_discriminators(D, Dt, args.pretrained, device)
 

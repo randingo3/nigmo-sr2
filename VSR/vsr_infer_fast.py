@@ -11,6 +11,7 @@ import contextlib
 
 # UPDATED: import from vsr_model.py
 from vsr_model import VSRNet, PropVSRNet, warp_with_flow, make_base_grid
+from distill import infer_trunk_depth, distill_propvsr
 
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"}
 IMG_EXTS   = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
@@ -158,15 +159,13 @@ def _extract_g_state(obj):
     raise ValueError("Could not find generator weights in the file.")
 
 def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: int,
-                   align_feats: int, T: int, temporal_mode: str, precision: str):
+                   align_feats: int, T: int, temporal_mode: str, precision: str,
+                   lr_root: str = "LR", distill: bool = False, distill_steps: int = 100,
+                   distill_root: str = "",
+                   distill_crop: int = 64, distill_lr: float = 2e-5,
+                   distill_out: str = "", distill_rebuild: bool = False,
+                   distill_seed: int = 1234):
     print(f"[load] loading generator from: {weights}")
-
-    # UPDATED: choose model class
-    if temporal_mode == "propagation":
-        G = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T)
-    else:
-        G = VSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks,
-                   align_feats=align_feats, T=T, temporal_mode=temporal_mode)
 
     obj = torch.load(weights, map_location="cpu")
     try:
@@ -177,8 +176,59 @@ def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: 
     sd = { (k[7:] if k.startswith("module.") else k): v
            for k, v in sd.items() if isinstance(v, torch.Tensor) }
 
-    inc = G.load_state_dict(sd, strict=False)
-    print(f"[load] loaded with strict=False | missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
+    if temporal_mode == "propagation":
+        teacher_blocks = infer_trunk_depth(sd)
+        if teacher_blocks:
+            print(f"[load] checkpoint PropVSR trunk depth: {teacher_blocks} blocks")
+
+        if distill and teacher_blocks > n_resblocks:
+            print(
+                f"[distill] requested student depth {n_resblocks} < checkpoint depth {teacher_blocks}; "
+                "preparing distilled student before inference"
+            )
+            G, cache_path, ran_kd = distill_propvsr(
+                teacher_state=sd,
+                source_weights=weights,
+                lr_root=(distill_root or lr_root),
+                scale=scale,
+                n_feats=n_feats,
+                teacher_blocks=teacher_blocks,
+                student_blocks=n_resblocks,
+                T=T,
+                device=device,
+                steps=max(0, distill_steps),
+                crop=max(0, distill_crop),
+                lr=distill_lr,
+                out_path=(distill_out or None),
+                rebuild=distill_rebuild,
+                seed=distill_seed,
+            )
+            print(
+                f"[distill] {'KD completed' if ran_kd else 'student cache loaded'} | "
+                f"student={n_resblocks} blocks | {cache_path}"
+            )
+        else:
+            if distill and teacher_blocks and n_resblocks >= teacher_blocks:
+                print(
+                    f"[distill] skipped: requested {n_resblocks} blocks is not smaller "
+                    f"than checkpoint's {teacher_blocks}"
+                )
+            G = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T)
+            inc = G.load_state_dict(sd, strict=False)
+            print(
+                f"[load] loaded with strict=False | missing={len(inc.missing_keys)} "
+                f"unexpected={len(inc.unexpected_keys)}"
+            )
+    else:
+        if distill:
+            print("[distill] currently implemented for --temporal_mode propagation only; loading normally")
+        G = VSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks,
+                   align_feats=align_feats, T=T, temporal_mode=temporal_mode)
+        inc = G.load_state_dict(sd, strict=False)
+        print(
+            f"[load] loaded with strict=False | missing={len(inc.missing_keys)} "
+            f"unexpected={len(inc.unexpected_keys)}"
+        )
 
     G = setup_model(G, device, precision)
     return G
@@ -481,6 +531,22 @@ def main():
     ap.add_argument("--out_img_ext", type=str, default="png", choices=["png","webp"])
     ap.add_argument("--max_seq_len", type=int, default=0, help="Optional: segment size for very long videos")
     ap.add_argument("--precision", type=str, default="fp16", choices=["fp32","fp16","bf16"], help="Inference precision")
+    ap.add_argument("--distill", action="store_true",
+                    help="If checkpoint has more PropVSR trunk blocks than --n_resblocks, build/cache a depth-remapped student and KD-calibrate it on LR input before inference")
+    ap.add_argument("--distill_steps", type=int, default=100,
+                    help="Teacher-only KD steps on random LR crops; 0 = intelligent depth-remap initialization only")
+    ap.add_argument("--distill_root", type=str, default="",
+                    help="Optional representative LR dataset for KD; defaults to --lr_root")
+    ap.add_argument("--distill_crop", type=int, default=64,
+                    help="LR crop size used for KD calibration (0 = full frame; not recommended for deep models)")
+    ap.add_argument("--distill_lr", type=float, default=2e-5,
+                    help="Learning rate for student trunk during KD calibration")
+    ap.add_argument("--distill_out", type=str, default="",
+                    help="Optional student checkpoint path; default is <teacher>.distill<N>.pt")
+    ap.add_argument("--distill_rebuild", action="store_true",
+                    help="Ignore an existing matching distilled-student cache and rebuild it")
+    ap.add_argument("--distill_seed", type=int, default=1234,
+                    help="Random seed for LR-window/crop sampling during KD")
     ap.add_argument("--compile_mode", type=str, default="off",
                     choices=["off", "default", "reduce-overhead", "max-autotune", "max-autotune-no-cudagraphs"],
                     help="torch.compile mode; max-autotune-no-cudagraphs is recommended for PropVSR")
@@ -491,11 +557,18 @@ def main():
     use_cuda = torch.cuda.is_available() and args.device == "cuda"
     device = torch.device("cuda" if use_cuda else "cpu")
 
-    G = load_generator(args.weights, device, args.scale, args.n_feats, args.n_resblocks,
-                       args.align_feats, args.T, args.temporal_mode, args.precision)
+    lr_root = args.lr_root
+    G = load_generator(
+        args.weights, device, args.scale, args.n_feats, args.n_resblocks,
+        args.align_feats, args.T, args.temporal_mode, args.precision,
+        lr_root=lr_root, distill=args.distill, distill_steps=args.distill_steps,
+        distill_root=args.distill_root,
+        distill_crop=args.distill_crop, distill_lr=args.distill_lr,
+        distill_out=args.distill_out, distill_rebuild=args.distill_rebuild,
+        distill_seed=args.distill_seed,
+    )
     G = maybe_compile_model(G, device, args.compile_mode, args.compile_force)
 
-    lr_root  = args.lr_root
     out_root = ensure_dir(args.out_root)
 
     entries = [os.path.join(lr_root, f) for f in os.listdir(lr_root)]
