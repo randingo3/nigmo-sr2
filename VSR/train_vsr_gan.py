@@ -31,6 +31,15 @@ class TeeLogger:
         for f in self.files:
             f.flush()
 
+
+def log_resolved_args(args):
+    """Log the complete resolved argparse configuration, including defaults."""
+    print("[args] command: " + " ".join(sys.argv))
+    print("[args] resolved configuration:")
+    for key, value in sorted(vars(args).items()):
+        print(f"[args]   {key} = {value!r}")
+    print("[args] end configuration")
+
 def _extract_g_state(obj):
     if isinstance(obj, dict):
         for k in ("G","generator","model","state_dict"):
@@ -626,6 +635,7 @@ def main():
     sys.stderr = TeeLogger(sys.stderr, log_file)
 
     print(f"[log] saving training output to {log_path}")
+    log_resolved_args(args)
     if args.causal_post:
         active_bptt = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
         print(f'[temporal] causal_unroll={args.causal_unroll} | bptt={active_bptt} | burn_in={args.causal_unroll-active_bptt}')
