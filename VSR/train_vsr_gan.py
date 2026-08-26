@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 
 from vsr_model import VSRNet, PropVSRNet
 from distill import smart_depth_remap_pretrained
-from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss
+from vsr_losses import CompositeLoss, TemporalWarpConsistencyLoss, GTTemporalHighFreqDeltaLoss
 from vsr_discriminator import PatchDiscriminator
 from gan_losses import d_hinge, g_hinge, feature_matching
 from metrics import psnr, ssim
@@ -231,63 +231,146 @@ def set_requires_grad(model, flag):
     for p in model.parameters():
         p.requires_grad_(flag)
 
-def _generator_triplet(G, lr_stack, return_aux_center=False):
-    """Generate t-1/t/t+1 outputs, chaining causal post-trunk state when enabled.
-
-    The legacy architecture keeps the exact independent-window behavior.  For
-    causal-post PropVSR, the previous reconstructed feature is passed forward:
-    prev -> center -> next, giving the new recurrent module a real temporal
-    state during GAN/temporal training rather than resetting it every call.
-    """
+def _legacy_generator_triplet(G, lr_stack):
+    """Original independent prev/center/next generation for non-causal models."""
     if len(lr_stack) < 3:
-        if return_aux_center:
-            sr_center, aux = G(lr_stack, return_aux=True)
-        else:
-            sr_center = G(lr_stack)
-            aux = None
-        return sr_center, sr_center, sr_center, aux
-
+        x = G(lr_stack)
+        return [x, x, x]
     prev_window = [lr_stack[0]] + lr_stack[:-1]
     next_window = lr_stack[1:] + [lr_stack[-1]]
+    return [G(prev_window), G(lr_stack), G(next_window)]
 
-    is_causal = isinstance(G, PropVSRNet) and getattr(G, "causal_post", False)
-    if not is_causal:
-        sr_prev = G(prev_window)
-        if return_aux_center:
-            sr_center, aux = G(lr_stack, return_aux=True)
+
+def _causal_generator_unroll(G, lr_frames, T, unroll, bptt=0):
+    """Generate U consecutive center outputs while carrying post-refine state.
+
+    ``bptt`` controls how many final outputs keep autograd history. Earlier
+    outputs are recurrent burn-in under no_grad, so a long temporal state can be
+    presented to the post-refiner without retaining U complete backbone graphs.
+    bptt=0 means full backprop through the entire unroll.
+
+    Returns (all_outputs, active_start), where outputs before active_start are
+    burn-in and should not be used for generator losses requiring gradients.
+    """
+    if not (isinstance(G, PropVSRNet) and getattr(G, 'causal_post', False)):
+        raise ValueError('_causal_generator_unroll requires PropVSRNet with causal_post enabled')
+    if len(lr_frames) < T + unroll - 1:
+        raise ValueError(
+            f'Need at least T+unroll-1={T + unroll - 1} LR frames, got {len(lr_frames)}'
+        )
+    if bptt < 0 or bptt > unroll:
+        raise ValueError('bptt must be 0 or in [1, unroll]')
+
+    active_start = 0 if bptt == 0 else unroll - bptt
+    grad_enabled = torch.is_grad_enabled()
+    r = T // 2
+    state = None
+    outputs = []
+
+    for i in range(unroll):
+        window = lr_frames[i:i + T]
+        prev_lr = lr_frames[i + r - 1] if i > 0 else None
+        keep_grad = grad_enabled and i >= active_start
+
+        if keep_grad:
+            out, state = G(
+                window,
+                prev_post_feat=state,
+                prev_lr=prev_lr,
+                return_state=True,
+            )
         else:
-            sr_center = G(lr_stack)
-            aux = None
-        sr_next = G(next_window)
-        return sr_prev, sr_center, sr_next, aux
+            with torch.no_grad():
+                out, state = G(
+                    window,
+                    prev_post_feat=state,
+                    prev_lr=prev_lr,
+                    return_state=True,
+                )
+            # Explicitly sever any prior history at the burn-in/train boundary.
+            state = state.detach()
+        outputs.append(out)
 
-    c = len(lr_stack) // 2
-    sr_prev, state_prev = G(prev_window, return_state=True)
+    return outputs, active_start
 
-    if return_aux_center:
-        sr_center, aux, state_center = G(
-            lr_stack,
-            return_aux=True,
-            prev_post_feat=state_prev,
-            prev_lr=lr_stack[c - 1],
-            return_state=True,
-        )
-    else:
-        sr_center, state_center = G(
-            lr_stack,
-            prev_post_feat=state_prev,
-            prev_lr=lr_stack[c - 1],
-            return_state=True,
-        )
-        aux = None
 
-    sr_next, _ = G(
-        next_window,
-        prev_post_feat=state_center,
-        prev_lr=lr_stack[c],
-        return_state=True,
+def _training_sequences(G, lr_stack, hr_stack, args):
+    """Return generated outputs and paired GT/LR center sequences.
+
+    For causal-post training this uses true consecutive T-frame windows from the
+    enlarged dataset sample. Legacy/non-causal training keeps the old triplet
+    behavior exactly.
+    """
+    is_causal = isinstance(G, PropVSRNet) and getattr(G, 'causal_post', False)
+    if not is_causal:
+        sr_seq = _legacy_generator_triplet(G, lr_stack)
+        c = len(hr_stack) // 2
+        gt_seq = [hr_stack[c - 1], hr_stack[c], hr_stack[c + 1]]
+        lr_centers = [lr_stack[c - 1], lr_stack[c], lr_stack[c + 1]]
+        return sr_seq, gt_seq, lr_centers, 0
+
+    U = args.causal_unroll
+    r = args.T // 2
+    sr_seq, active_start = _causal_generator_unroll(
+        G, lr_stack, args.T, U, bptt=args.causal_bptt
     )
-    return sr_prev, sr_center, sr_next, aux
+    gt_seq = [hr_stack[r + i] for i in range(U)]
+    lr_centers = [lr_stack[r + i] for i in range(U)]
+    return sr_seq, gt_seq, lr_centers, active_start
+
+
+def _temporal_disc_batch(seq, mode='rgb'):
+    """Build a batched collection of local 3-frame temporal discriminator inputs."""
+    if len(seq) < 3:
+        raise ValueError('Temporal discriminator requires at least 3 outputs')
+    xs = []
+    for i in range(1, len(seq) - 1):
+        prev, center, nxt = seq[i - 1], seq[i], seq[i + 1]
+        if mode == 'rgb':
+            x = torch.cat([prev, center, nxt], dim=1)
+        elif mode == 'delta':
+            # Explicitly devote 2/3 of Dt's channels to temporal change.
+            x = torch.cat([center, center - prev, nxt - center], dim=1)
+        else:
+            raise ValueError(f'Unknown temporal discriminator mode: {mode}')
+        xs.append(x)
+    return torch.cat(xs, dim=0)
+
+
+def _set_module_grad(module, flag):
+    if module is None:
+        return
+    for p in module.parameters():
+        p.requires_grad_(flag)
+
+
+def _apply_generator_freeze_policy(G, step, args, run_start_step=0):
+    """Apply independently timed freezes while always training post_refine.
+
+    Groups for PropVSR:
+      pre-temporal = feat + flow + fuse_fwd/bwd/center
+      spatial      = trunk + ups + tail
+      post-refine  = post_refine (always trainable when enabled)
+    """
+    set_requires_grad(G, True)
+    if not (isinstance(G, PropVSRNet) and getattr(G, 'causal_post', False)):
+        return False, False
+
+    freeze_pre_until = run_start_step + args.freeze_pre_temporal
+    freeze_spatial_until = run_start_step + args.freeze_spatial
+    freeze_pre = args.freeze_pre_temporal > 0 and step <= freeze_pre_until
+    freeze_spatial = args.freeze_spatial > 0 and step <= freeze_spatial_until
+
+    if freeze_pre:
+        for m in (G.feat, G.flow, G.fuse_fwd, G.fuse_bwd, G.fuse_center):
+            _set_module_grad(m, False)
+    if freeze_spatial:
+        for m in (G.trunk, G.ups, G.tail):
+            _set_module_grad(m, False)
+
+    # This experiment exists to teach the dedicated temporal correction path.
+    _set_module_grad(G.post_refine, True)
+    return freeze_pre, freeze_spatial
 
 def main():
     ap = argparse.ArgumentParser()
@@ -319,6 +402,16 @@ def main():
                     help='Enable causal recurrent post-trunk temporal refinement (PropVSR only).')
     ap.add_argument('--causal_post_blocks', type=int, default=3,
                     help='Residual blocks in the lightweight causal post-trunk refiner.')
+    ap.add_argument('--causal_unroll', type=int, default=5,
+                    help='Consecutive reconstructed outputs carried through causal post state during training (recommended 5-7).')
+    ap.add_argument('--causal_bptt', type=int, default=3,
+                    help='Final outputs in --causal_unroll that retain generator autograd; 0 = full unroll. Earlier outputs are recurrent burn-in.')
+    ap.add_argument('--freeze_spatial', type=int, default=0,
+                    help='For causal-post training, freeze trunk/ups/tail for the first N steps of this run (after resume point); 0 disables.')
+    ap.add_argument('--freeze_pre_temporal', type=int, default=0,
+                    help='For causal-post training, freeze feat/flow/fuse_fwd/fuse_bwd/fuse_center for the first N steps of this run (after resume point); 0 disables.')
+    ap.add_argument('--lr_post_mult', type=float, default=1.0,
+                    help='Optional LR multiplier for post_refine parameters (1.0 keeps the legacy single optimizer group).')
 
     # opt
     ap.add_argument('--lr_G', type=float, default=2e-4)
@@ -332,6 +425,8 @@ def main():
     ap.add_argument('--l_perc', type=float, default=0.10)
     ap.add_argument('--freq_cutoff', type=float, default=0.20)
     ap.add_argument('--l_temp', type=float, default=0.1)
+    ap.add_argument('--l_hf_temp_delta', type=float, default=0.0,
+                    help='Weight for paired-GT high-frequency temporal-delta supervision; 0 preserves old behavior.')
 
     # GAN
     ap.add_argument('--adv_weight', type=float, default=1e-3)
@@ -341,6 +436,8 @@ def main():
     ap.add_argument('--adv_warmup', type=int, default=3000)
     ap.add_argument('--D_base', type=int, default=64)
     ap.add_argument('--D_layers', type=int, default=4)
+    ap.add_argument('--temporal_disc_mode', type=str, default='rgb', choices=['rgb','delta'],
+                    help='Dt input: legacy RGB triplets or [center, center-prev, next-center] temporal deltas.')
 
     # ckpt / resume
     ap.add_argument('--pretrained', type=str, default=None)
@@ -366,6 +463,19 @@ def main():
         ap.error("--causal_post_blocks must be >= 0.")
     if args.causal_post and args.T < 3:
         ap.error("--causal_post requires --T >= 3 so a previous center frame is available.")
+    if args.causal_post:
+        if args.causal_unroll < 3:
+            ap.error("--causal_unroll must be >= 3 for temporal training.")
+        if args.causal_bptt < 0 or args.causal_bptt > args.causal_unroll:
+            ap.error("--causal_bptt must be 0 or <= --causal_unroll.")
+        if args.causal_bptt in (1, 2):
+            ap.error("--causal_bptt should be 0 (full) or >= 3 so temporal losses/discriminator have a triplet.")
+        if args.freeze_spatial < 0 or args.freeze_pre_temporal < 0:
+            ap.error("freeze step counts must be >= 0.")
+        if args.lr_post_mult <= 0:
+            ap.error("--lr_post_mult must be > 0.")
+    elif args.freeze_spatial or args.freeze_pre_temporal or args.lr_post_mult != 1.0:
+        ap.error("--freeze_spatial/--freeze_pre_temporal/--lr_post_mult require --causal_post.")
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     scaler_G = torch.cuda.amp.GradScaler(enabled=args.amp)
@@ -389,7 +499,8 @@ def main():
         scale=args.scale,
         hr_crop=args.hr_crop,
         T=args.T,
-        color_aug=args.color_aug)
+        color_aug=args.color_aug,
+        output_unroll=(args.causal_unroll if args.causal_post else 1))
     val_ds = ValVSRSequenceLoader(
         val_lr_root,
         val_hr_root,
@@ -421,10 +532,22 @@ def main():
 
     recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc, pixel_mode='l1', freq_cutoff=args.freq_cutoff).to(device)
     temp_loss = TemporalWarpConsistencyLoss(scale=args.scale).to(device)
+    hf_temp_delta_loss = GTTemporalHighFreqDeltaLoss().to(device)
 
-    opt_G = torch.optim.AdamW(
-     list(G.parameters()) + list(temp_loss.parameters()),
-     lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
+    # Preserve legacy optimizer layout unless a distinct post-refiner LR is requested,
+    # which keeps old resume checkpoints loadable by default.
+    if args.causal_post and args.lr_post_mult != 1.0:
+        post_params = list(G.post_refine.parameters())
+        post_ids = {id(p) for p in post_params}
+        base_params = [p for p in G.parameters() if id(p) not in post_ids]
+        opt_G = torch.optim.AdamW([
+            {'params': base_params + list(temp_loss.parameters()), 'lr': args.lr_G},
+            {'params': post_params, 'lr': args.lr_G * args.lr_post_mult},
+        ], weight_decay=args.wd, betas=(0.9, 0.99))
+    else:
+        opt_G = torch.optim.AdamW(
+            list(G.parameters()) + list(temp_loss.parameters()),
+            lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
     opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
     opt_Dt = torch.optim.AdamW(Dt.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
     sched_G = torch.optim.lr_scheduler.CosineAnnealingLR(opt_G, T_max=args.steps)
@@ -452,6 +575,14 @@ def main():
         start_step = int(ckpt.get('step', 0))
         best_psnr = float(ckpt.get('val_psnr', -1e9))
         print(f'Resumed @ step {start_step}')
+        old_cfg = ckpt.get('train_config', {}) if isinstance(ckpt, dict) else {}
+        old_dt_mode = old_cfg.get('temporal_disc_mode', 'rgb')
+        if old_dt_mode != args.temporal_disc_mode:
+            print(
+                f'[warn] Dt input mode changed on resume: {old_dt_mode} -> {args.temporal_disc_mode}. '
+                'Existing Dt weights/optimizer state will load, but their input semantics changed; '
+                'for the cleanest ablation prefer starting a new experiment from --pretrained.'
+            )
         if args.distill:
             print('[distill-init] --resume supplied; --distill is ignored because resume restores an exact training state.')
     else:
@@ -481,6 +612,8 @@ def main():
                 load_pretrained_G_flex(G, args.pretrained, device)
 
             if args.load_pretrained_D:
+                if args.temporal_disc_mode == 'delta':
+                    print('[warn] Loading pretrained Dt weights while --temporal_disc_mode=delta. Shapes are compatible, but Dt input semantics changed from RGB triplets.')
                 load_pretrained_discriminators(D, Dt, args.pretrained, device)
 
     rename_old_expfolder(args.exp_name)
@@ -493,6 +626,11 @@ def main():
     sys.stderr = TeeLogger(sys.stderr, log_file)
 
     print(f"[log] saving training output to {log_path}")
+    if args.causal_post:
+        active_bptt = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
+        print(f'[temporal] causal_unroll={args.causal_unroll} | bptt={active_bptt} | burn_in={args.causal_unroll-active_bptt}')
+        print(f'[temporal] Dt mode={args.temporal_disc_mode} | l_hf_temp_delta={args.l_hf_temp_delta:g}')
+        print(f'[temporal] freeze spatial={args.freeze_spatial} steps | freeze pre-temporal={args.freeze_pre_temporal} steps | post LR x{args.lr_post_mult:g}')
 
     t0 = time.time()
     G.train(); D.train()
@@ -509,44 +647,54 @@ def main():
             lr_stack, hr_stack = next(train_iter)
 
         lr_stack = [x.to(device, non_blocking=True) for x in lr_stack]
-        lr_center = lr_stack[len(lr_stack)//2]
         hr_stack = [x.to(device, non_blocking=True) for x in hr_stack]
-        c = len(hr_stack) // 2
-        hr_prev, hr_center, hr_next = hr_stack[c-1], hr_stack[c], hr_stack[c+1]
-        lr_center = lr_stack[len(lr_stack)//2]
 
-        # Train D
+        # Active BPTT tail is also the portion used for temporal supervision.
+        if args.causal_post:
+            active_len = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
+            active_start_cfg = args.causal_unroll - active_len
+            r = args.T // 2
+            gt_all = [hr_stack[r + i] for i in range(args.causal_unroll)]
+            gt_active_cfg = gt_all[active_start_cfg:]
+            center_cfg = len(gt_active_cfg) // 2
+            hr_center = gt_active_cfg[center_cfg]
+        else:
+            c0 = len(hr_stack) // 2
+            hr_center = hr_stack[c0]
+
+        # ---------------- Train spatial D ----------------
         set_requires_grad(D, True)
         set_requires_grad(Dt, True)
         set_requires_grad(G, False)
 
         opt_D.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            sr_prev_d, sr_center_d, sr_next_d, _ = _generator_triplet(G, lr_stack, return_aux_center=False)
-            real_logits, real_feats = D(hr_center, return_feats=True)
-            fake_logits, fake_feats = D(sr_center_d.detach(), return_feats=True)
+            sr_seq_d, gt_seq_d, lr_centers_d, active_start_d = _training_sequences(
+                G, lr_stack, hr_stack, args
+            )
+            sr_active_d = sr_seq_d[active_start_d:]
+            gt_active_d = gt_seq_d[active_start_d:]
+            center_d = len(sr_active_d) // 2
+            sr_center_d = sr_active_d[center_d]
+            hr_center_d = gt_active_d[center_d]
+
+            real_logits, _ = D(hr_center_d, return_feats=True)
+            fake_logits, _ = D(sr_center_d.detach(), return_feats=True)
             loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
-            
+
         scaler_D.scale(loss_D).backward()
         scaler_D.unscale_(opt_D)
         if args.grad_clip is not None:
             torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
         scaler_D.step(opt_D)
 
-        # Train temporal Dt on triplets [t-1, t, t+1]
+        # ---------------- Train temporal Dt ----------------
         opt_Dt.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            # Reuse the same generated triplet from the D pass. For causal-post
-            # models it was generated with recurrent state prev -> center -> next.
-            sr_prev = sr_prev_d.detach()
-            sr_center = sr_center_d.detach()
-            sr_next = sr_next_d.detach()
-
-            real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)  # B,9,H,W
-            fake_trip = torch.cat([sr_prev, sr_center, sr_next], dim=1)
-
-            rlog_t, _ = Dt(real_trip, return_feats=True)
-            flog_t, _ = Dt(fake_trip, return_feats=True)
+            real_temp_d = _temporal_disc_batch(gt_active_d, args.temporal_disc_mode)
+            fake_temp_d = _temporal_disc_batch([x.detach() for x in sr_active_d], args.temporal_disc_mode)
+            rlog_t, _ = Dt(real_temp_d, return_feats=True)
+            flog_t, _ = Dt(fake_temp_d, return_feats=True)
             loss_Dt = d_hinge(rlog_t.mean(dim=(2,3)), flog_t.mean(dim=(2,3)))
 
         scaler_D.scale(loss_Dt).backward()
@@ -556,32 +704,55 @@ def main():
         scaler_D.step(opt_Dt)
         scaler_D.update()
 
-        # Train G
+        # ---------------- Train G ----------------
         set_requires_grad(D, False)
         set_requires_grad(Dt, False)
-        set_requires_grad(G, True)
+        freeze_pre_now, freeze_spatial_now = _apply_generator_freeze_policy(G, step, args, start_step)
+
+        if args.causal_post:
+            if step == start_step + 1 and (freeze_pre_now or freeze_spatial_now):
+                print(f'[freeze] step {step} | pre-temporal={freeze_pre_now} | spatial={freeze_spatial_now} | post_refine=trainable')
+            if args.freeze_pre_temporal > 0 and step == start_step + args.freeze_pre_temporal + 1:
+                print(f'[freeze] step {step} | pre-temporal unfrozen')
+            if args.freeze_spatial > 0 and step == start_step + args.freeze_spatial + 1:
+                print(f'[freeze] step {step} | spatial trunk/ups/tail unfrozen')
 
         opt_G.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            # Generate the temporal triplet. With --causal_post this unrolls the
-            # recurrent reconstruction state prev -> center -> next, so gradients
-            # teach the post-trunk module to stabilize reconstructed detail.
-            sr_prev, sr_center, sr_next, _ = _generator_triplet(
-                G, lr_stack, return_aux_center=True
+            sr_seq, gt_seq, lr_centers, active_start = _training_sequences(
+                G, lr_stack, hr_stack, args
             )
-            # losses
+            sr_active = sr_seq[active_start:]
+            gt_active = gt_seq[active_start:]
+            lr_active = lr_centers[active_start:]
+            center_i = len(sr_active) // 2
+            sr_center = sr_active[center_i]
+            hr_center = gt_active[center_i]
+
+            # Keep the expensive composite reconstruction objective on one
+            # representative output, while temporal losses supervise the full
+            # active recurrent tail.
             rec = recon_loss(sr_center.clamp(0,1), hr_center)
-            if args.l_temp > 0 and len(lr_stack) >= 3:
-                lr_center = lr_stack[len(lr_stack)//2]
-                lr_prev   = lr_stack[len(lr_stack)//2 - 1]
-                lr_next   = lr_stack[len(lr_stack)//2 + 1]
-                temp = temp_loss(sr_center, sr_prev, sr_next, lr_center, lr_prev, lr_next)
+
+            if args.l_temp > 0 and len(sr_active) >= 3:
+                ti = center_i
+                # Ensure a valid interior triplet (for even active lengths use a
+                # central interior index rather than the last frame).
+                ti = max(1, min(ti, len(sr_active) - 2))
+                temp = temp_loss(
+                    sr_active[ti], sr_active[ti - 1], sr_active[ti + 1],
+                    lr_active[ti], lr_active[ti - 1], lr_active[ti + 1]
+                )
             else:
                 temp = torch.tensor(0.0, device=device)
 
+            if args.l_hf_temp_delta > 0 and len(sr_active) >= 2:
+                hf_temp_delta = hf_temp_delta_loss(sr_active, gt_active)
+            else:
+                hf_temp_delta = torch.tensor(0.0, device=device)
+
             with torch.no_grad():
                 _, real_feats_g = D(hr_center, return_feats=True)
-
             fake_logits, fake_feats = D(sr_center, return_feats=True)
 
             adv_w = ramp(args.adv_weight, step, args.adv_warmup)
@@ -589,23 +760,27 @@ def main():
             adv = adv_raw * adv_w
             fm = feature_matching(real_feats_g, fake_feats) * args.fm_weight
 
-            # temporal GAN terms
-            if len(lr_stack) >= 3:
-                real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)
-                fake_trip = torch.cat([sr_prev, sr_center, sr_next], dim=1)
+            if len(sr_active) >= 3:
+                real_temp_g = _temporal_disc_batch(gt_active, args.temporal_disc_mode)
+                fake_temp_g = _temporal_disc_batch(sr_active, args.temporal_disc_mode)
                 with torch.no_grad():
-                    _, real_feat_t = Dt(real_trip, return_feats=True)
-
-                fake_log_t, fake_feat_t = Dt(fake_trip, return_feats=True)
+                    _, real_feat_t = Dt(real_temp_g, return_feats=True)
+                fake_log_t, fake_feat_t = Dt(fake_temp_g, return_feats=True)
 
                 adv_w_t = ramp(args.adv_weight_t, step, args.adv_warmup)
                 adv_t_raw = g_hinge(fake_log_t.mean(dim=(2,3)))
                 adv_t = adv_t_raw * adv_w_t
                 fm_t = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
             else:
-                fm_t  = torch.tensor(0.0, device=device)
+                fm_t = torch.tensor(0.0, device=device)
                 adv_t = torch.tensor(0.0, device=device)
-            loss_G = rec + temp * args.l_temp + fm + adv + fm_t + adv_t
+
+            loss_G = (
+                rec
+                + temp * args.l_temp
+                + hf_temp_delta * args.l_hf_temp_delta
+                + fm + adv + fm_t + adv_t
+            )
 
         scaler_G.scale(loss_G).backward()
         scaler_G.unscale_(opt_G)
@@ -619,7 +794,11 @@ def main():
         if step % args.print_every == 0:
             dt = time.time() - t0
             iter_in_epoch = ((step - 1) % iters_per_epoch) + 1
-            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} | lossD {loss_D.item():.4f} lossDt {loss_Dt.item():.4f} | lrG {sched_G.get_last_lr()[0]:.2e} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
+            lr_groups = sched_G.get_last_lr()
+            lr_msg = f"lrG {lr_groups[0]:.2e}"
+            if len(lr_groups) > 1:
+                lr_msg += f" lrPost {lr_groups[1]:.2e}"
+            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} hfΔ {hf_temp_delta.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} | lossD {loss_D.item():.4f} lossDt {loss_Dt.item():.4f} | {lr_msg} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
             t0 = time.time()
 
         if step % args.val_every == 0:
@@ -649,7 +828,8 @@ def main():
 
                 'step': step,
                 'val_psnr': v_psnr,
-                'val_ssim': v_ssim
+                'val_ssim': v_ssim,
+                'train_config': vars(args)
             }, ckpt_path)
 
     torch.save({'model': G.state_dict()}, f"checkpoints/{args.exp_name}/vsr_G_final.pt")

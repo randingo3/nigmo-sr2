@@ -25,14 +25,20 @@ def _paired_crop_boxes(lr_w, lr_h, scale, hr_crop):
     return (x, y, x+lr_crop, y+lr_crop), (x*scale, y*scale, x*scale+hr_crop, y*scale+hr_crop)
 
 class PairedVSRSeqDataset(Dataset):
-    def __init__(self, lr_root, hr_root, scale=2, hr_crop=128, T=5, color_aug=False):
+    def __init__(self, lr_root, hr_root, scale=2, hr_crop=128, T=5, color_aug=False, output_unroll=1):
         super().__init__()
         assert T % 2 == 1
+        if output_unroll < 1:
+            raise ValueError('output_unroll must be >= 1')
         self.lr_root = lr_root
         self.hr_root = hr_root
         self.scale = scale
         self.hr_crop = hr_crop
         self.T = T
+        self.output_unroll = int(output_unroll)
+        # U consecutive center outputs require T + U - 1 source frames.
+        # output_unroll=1 preserves the original dataset behavior exactly.
+        self.sample_len = self.T + self.output_unroll - 1
         self.color_aug = color_aug
         self.seqs = []
         for sd in list_seq_dirs(lr_root):
@@ -42,16 +48,15 @@ class PairedVSRSeqDataset(Dataset):
             lr_map = index_by_stem(lr_frames)
             hr_map = index_by_stem(hr_frames)
             stems = sorted(set(lr_map.keys()) & set(hr_map.keys()))
-            if len(stems) < T: 
+            if len(stems) < self.sample_len:
                 continue
             lr_list = [lr_map[s] for s in stems]
             hr_list = [hr_map[s] for s in stems]
             self.seqs.append((seq_name, lr_list, hr_list))
         self.index = []
-        r = T // 2
         for si, (_, lr_list, _) in enumerate(self.seqs):
-            for ci in range(r, len(lr_list)-r):
-                self.index.append((si, ci))
+            for start in range(0, len(lr_list) - self.sample_len + 1):
+                self.index.append((si, start))
 
     def __len__(self):
         return len(self.index)
@@ -69,12 +74,11 @@ class PairedVSRSeqDataset(Dataset):
         return out
 
     def __getitem__(self, idx):
-        si, ci = self.index[idx]
+        si, start = self.index[idx]
         seq_name, lr_list, hr_list = self.seqs[si]
-        r = self.T // 2
 
-        win_lr_paths = lr_list[ci - r: ci + r + 1]
-        win_hr_paths = hr_list[ci - r: ci + r + 1]
+        win_lr_paths = lr_list[start:start + self.sample_len]
+        win_hr_paths = hr_list[start:start + self.sample_len]
 
         imgs_lr = [self._read_img(p) for p in win_lr_paths]
         imgs_hr = [self._read_img(p) for p in win_hr_paths]

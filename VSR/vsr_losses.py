@@ -148,3 +148,44 @@ class TemporalWarpConsistencyLoss(nn.Module):
             cnt += 1
 
         return loss / max(cnt, 1)
+
+
+class GTTemporalHighFreqDeltaLoss(nn.Module):
+    """Supervise frame-to-frame high-frequency *changes* against paired GT.
+
+    This does not force neighboring SR frames to be identical. Instead it asks
+    the temporal derivative of reconstructed high-frequency detail to match the
+    temporal derivative that genuinely exists in the GT sequence. That targets
+    shimmer while preserving real moving / changing detail.
+    """
+    def __init__(self, eps=1e-3):
+        super().__init__()
+        self.eps = float(eps)
+        k = torch.tensor([[0, -1, 0],
+                          [-1, 4, -1],
+                          [0, -1, 0]], dtype=torch.float32).view(1, 1, 3, 3)
+        self.register_buffer("lap_k", k)
+
+    def charbonnier(self, x):
+        return torch.sqrt(x * x + self.eps * self.eps)
+
+    def highpass(self, x):
+        c = x.shape[1]
+        k = self.lap_k.to(dtype=x.dtype).repeat(c, 1, 1, 1)
+        return F.conv2d(x, k, padding=1, groups=c)
+
+    def forward(self, sr_seq, gt_seq):
+        if len(sr_seq) != len(gt_seq):
+            raise ValueError(f"SR/GT sequence lengths differ: {len(sr_seq)} vs {len(gt_seq)}")
+        if len(sr_seq) < 2:
+            if sr_seq:
+                return sr_seq[0].new_zeros(())
+            return torch.tensor(0.0)
+
+        loss = sr_seq[0].new_zeros(())
+        for i in range(1, len(sr_seq)):
+            d_sr = sr_seq[i] - sr_seq[i - 1]
+            d_gt = gt_seq[i] - gt_seq[i - 1]
+            err = self.highpass(d_sr) - self.highpass(d_gt)
+            loss = loss + self.charbonnier(err).mean()
+        return loss / float(len(sr_seq) - 1)
