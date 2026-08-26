@@ -418,7 +418,8 @@ def default_distill_path(weights: str, student_blocks: int) -> str:
 
 
 def _cache_matches(meta: dict, source_weights: str, student_blocks: int, scale: int, n_feats: int, T: int,
-                   steps: int, crop: int, lr: float, seed: int, feature_points: int) -> bool:
+                   steps: int, crop: int, lr: float, seed: int, feature_points: int,
+                   causal_post: bool = False, causal_post_blocks: int = 3) -> bool:
     if not isinstance(meta, dict):
         return False
     sig = _checkpoint_signature(source_weights)
@@ -433,6 +434,8 @@ def _cache_matches(meta: dict, source_weights: str, student_blocks: int, scale: 
         "lr": float(lr),
         "seed": int(seed),
         "feature_points": int(feature_points),
+        "causal_post": bool(causal_post),
+        "causal_post_blocks": int(causal_post_blocks),
     }
     return all(meta.get(k) == v for k, v in expected.items())
 
@@ -454,27 +457,39 @@ def distill_propvsr(
     rebuild: bool = False,
     seed: int = 1234,
     feature_points: int = 8,
+    causal_post: bool = False,
+    causal_post_blocks: int = 3,
 ) -> Tuple[PropVSRNet, str, bool]:
     """Return a prepared student, cache path, and whether KD ran this call."""
     if student_blocks >= teacher_blocks:
         raise ValueError("distill_propvsr requires student_blocks < teacher_blocks")
 
-    out_path = out_path or default_distill_path(source_weights, student_blocks)
+    if out_path is None:
+        out_path = default_distill_path(source_weights, student_blocks)
+        if causal_post:
+            root, ext = os.path.splitext(out_path)
+            out_path = f"{root}.causalpost{causal_post_blocks}{ext or '.pt'}"
     if os.path.isfile(out_path) and not rebuild:
         try:
             cached = torch.load(out_path, map_location="cpu")
             if isinstance(cached, dict) and _cache_matches(
                 cached.get("distill_meta", {}), source_weights, student_blocks, scale, n_feats, T,
-                steps, crop, lr, seed, feature_points
+                steps, crop, lr, seed, feature_points, causal_post, causal_post_blocks
             ):
-                student = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T)
+                student = PropVSRNet(
+                    scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T,
+                    causal_post=causal_post, causal_post_blocks=causal_post_blocks,
+                )
                 student.load_state_dict(extract_generator_state(cached), strict=True)
                 print(f"[distill] using cached {student_blocks}-block student: {out_path}")
                 return student, out_path, False
         except Exception as exc:
             print(f"[distill] cached student could not be used ({type(exc).__name__}: {exc}); rebuilding")
 
-    student = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T)
+    student = PropVSRNet(
+        scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T,
+        causal_post=causal_post, causal_post_blocks=causal_post_blocks,
+    )
     mapping, incompat = initialize_student_from_teacher(
         student, teacher_state, teacher_blocks, student_blocks
     )
@@ -583,6 +598,8 @@ def distill_propvsr(
         "lr": float(lr),
         "seed": int(seed),
         "feature_points": int(feature_points),
+        "causal_post": bool(causal_post),
+        "causal_post_blocks": int(causal_post_blocks),
         "depth_map": mapping,
     }
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

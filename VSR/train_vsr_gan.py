@@ -231,6 +231,64 @@ def set_requires_grad(model, flag):
     for p in model.parameters():
         p.requires_grad_(flag)
 
+def _generator_triplet(G, lr_stack, return_aux_center=False):
+    """Generate t-1/t/t+1 outputs, chaining causal post-trunk state when enabled.
+
+    The legacy architecture keeps the exact independent-window behavior.  For
+    causal-post PropVSR, the previous reconstructed feature is passed forward:
+    prev -> center -> next, giving the new recurrent module a real temporal
+    state during GAN/temporal training rather than resetting it every call.
+    """
+    if len(lr_stack) < 3:
+        if return_aux_center:
+            sr_center, aux = G(lr_stack, return_aux=True)
+        else:
+            sr_center = G(lr_stack)
+            aux = None
+        return sr_center, sr_center, sr_center, aux
+
+    prev_window = [lr_stack[0]] + lr_stack[:-1]
+    next_window = lr_stack[1:] + [lr_stack[-1]]
+
+    is_causal = isinstance(G, PropVSRNet) and getattr(G, "causal_post", False)
+    if not is_causal:
+        sr_prev = G(prev_window)
+        if return_aux_center:
+            sr_center, aux = G(lr_stack, return_aux=True)
+        else:
+            sr_center = G(lr_stack)
+            aux = None
+        sr_next = G(next_window)
+        return sr_prev, sr_center, sr_next, aux
+
+    c = len(lr_stack) // 2
+    sr_prev, state_prev = G(prev_window, return_state=True)
+
+    if return_aux_center:
+        sr_center, aux, state_center = G(
+            lr_stack,
+            return_aux=True,
+            prev_post_feat=state_prev,
+            prev_lr=lr_stack[c - 1],
+            return_state=True,
+        )
+    else:
+        sr_center, state_center = G(
+            lr_stack,
+            prev_post_feat=state_prev,
+            prev_lr=lr_stack[c - 1],
+            return_state=True,
+        )
+        aux = None
+
+    sr_next, _ = G(
+        next_window,
+        prev_post_feat=state_center,
+        prev_lr=lr_stack[c],
+        return_state=True,
+    )
+    return sr_prev, sr_center, sr_next, aux
+
 def main():
     ap = argparse.ArgumentParser()
     # data
@@ -257,6 +315,10 @@ def main():
     ap.add_argument('--n_resblocks', type=int, default=115)
     ap.add_argument('--align_feats', type=int, default=64)
     ap.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
+    ap.add_argument('--causal_post', action='store_true',
+                    help='Enable causal recurrent post-trunk temporal refinement (PropVSR only).')
+    ap.add_argument('--causal_post_blocks', type=int, default=3,
+                    help='Residual blocks in the lightweight causal post-trunk refiner.')
 
     # opt
     ap.add_argument('--lr_G', type=float, default=2e-4)
@@ -298,6 +360,12 @@ def main():
 
     if args.distill and not args.pretrained and not args.resume:
         ap.error("--distill requires --pretrained (unless --resume is being used, in which case distill is ignored).")
+    if args.causal_post and args.temporal_mode != "propagation":
+        ap.error("--causal_post is currently supported only with --temporal_mode propagation.")
+    if args.causal_post_blocks < 0:
+        ap.error("--causal_post_blocks must be >= 0.")
+    if args.causal_post and args.T < 3:
+        ap.error("--causal_post requires --T >= 3 so a previous center frame is available.")
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     scaler_G = torch.cuda.amp.GradScaler(enabled=args.amp)
@@ -332,7 +400,19 @@ def main():
     val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
     if args.temporal_mode == "propagation":
-        G = PropVSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, T=args.T).to(device)
+        G = PropVSRNet(
+            scale=args.scale,
+            n_feats=args.n_feats,
+            n_resblocks=args.n_resblocks,
+            T=args.T,
+            causal_post=args.causal_post,
+            causal_post_blocks=args.causal_post_blocks,
+        ).to(device)
+        if args.causal_post:
+            print(
+                f"[arch] PropVSR + causal post-trunk refiner | "
+                f"post_blocks={args.causal_post_blocks}"
+            )
     else:
         lr_train_crop = args.hr_crop // args.scale
         G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T, lr_train_crop=lr_train_crop).to(device)
@@ -442,9 +522,9 @@ def main():
 
         opt_D.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            sr_center = G(lr_stack)
+            sr_prev_d, sr_center_d, sr_next_d, _ = _generator_triplet(G, lr_stack, return_aux_center=False)
             real_logits, real_feats = D(hr_center, return_feats=True)
-            fake_logits, fake_feats = D(sr_center.detach(), return_feats=True)
+            fake_logits, fake_feats = D(sr_center_d.detach(), return_feats=True)
             loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
             
         scaler_D.scale(loss_D).backward()
@@ -456,18 +536,14 @@ def main():
         # Train temporal Dt on triplets [t-1, t, t+1]
         opt_Dt.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            # build SR prev/next for D (detach)
-            if len(lr_stack) >= 3:
-                prev_window = [lr_stack[0]] + lr_stack[:-1]
-                next_window = lr_stack[1:] + [lr_stack[-1]]
-                sr_prev = G(prev_window).detach()
-                sr_next = G(next_window).detach()
-            else:
-                sr_prev = sr_center.detach()
-                sr_next = sr_center.detach()
+            # Reuse the same generated triplet from the D pass. For causal-post
+            # models it was generated with recurrent state prev -> center -> next.
+            sr_prev = sr_prev_d.detach()
+            sr_center = sr_center_d.detach()
+            sr_next = sr_next_d.detach()
 
             real_trip = torch.cat([hr_prev, hr_center, hr_next], dim=1)  # B,9,H,W
-            fake_trip = torch.cat([sr_prev, sr_center.detach(), sr_next], dim=1)
+            fake_trip = torch.cat([sr_prev, sr_center, sr_next], dim=1)
 
             rlog_t, _ = Dt(real_trip, return_feats=True)
             flog_t, _ = Dt(fake_trip, return_feats=True)
@@ -487,16 +563,12 @@ def main():
 
         opt_G.zero_grad(set_to_none=True)
         with torch.cuda.amp.autocast(enabled=args.amp):
-            # center SR
-            sr_center, _ = G(lr_stack, return_aux=True)
-            # prev/next SRs for temporal loss
-            if len(lr_stack) >= 3:
-                prev_window = [lr_stack[0]] + lr_stack[:-1]
-                next_window = lr_stack[1:] + [lr_stack[-1]]
-                sr_prev = G(prev_window)
-                sr_next = G(next_window)
-            else:
-                sr_prev = None; sr_next = None
+            # Generate the temporal triplet. With --causal_post this unrolls the
+            # recurrent reconstruction state prev -> center -> next, so gradients
+            # teach the post-trunk module to stabilize reconstructed detail.
+            sr_prev, sr_center, sr_next, _ = _generator_triplet(
+                G, lr_stack, return_aux_center=True
+            )
             # losses
             rec = recon_loss(sr_center.clamp(0,1), hr_center)
             if args.l_temp > 0 and len(lr_stack) >= 3:

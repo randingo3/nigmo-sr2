@@ -197,16 +197,63 @@ def warp_with_flow(x, flow, base_grid=None):
 
 
 
+class CausalPostTrunkRefiner(nn.Module):
+    """Lightweight recurrent refinement of reconstructed features.
+
+    The module compares the current post-trunk/post-upsampler feature with the
+    previous *refined* feature after motion warping.  It predicts a gated
+    residual correction rather than a replacement feature.
+
+    The correction head is zero-initialized, so enabling this module on an old
+    checkpoint starts as an exact identity mapping until training learns a
+    temporal correction.
+    """
+    def __init__(self, n_feats=64, n_blocks=3):
+        super().__init__()
+        if n_blocks < 0:
+            raise ValueError("n_blocks must be >= 0")
+        self.in_conv = default_conv(n_feats * 3, n_feats, 3)
+        self.body = nn.Sequential(*[ResBlock(n_feats) for _ in range(n_blocks)])
+        self.correction = default_conv(n_feats, n_feats, 3)
+        self.gate = default_conv(n_feats, 1, 3)
+
+        # Old/non-causal checkpoints remain visually identical at initialization.
+        nn.init.zeros_(self.correction.weight)
+        if self.correction.bias is not None:
+            nn.init.zeros_(self.correction.bias)
+        nn.init.zeros_(self.gate.weight)
+        if self.gate.bias is not None:
+            nn.init.zeros_(self.gate.bias)
+
+    def forward(self, current_feat, prev_warped):
+        delta = current_feat - prev_warped
+        h = F.relu(self.in_conv(torch.cat([current_feat, prev_warped, delta], dim=1)), inplace=True)
+        h = self.body(h)
+        correction = self.correction(h)
+        gate = torch.sigmoid(self.gate(h))
+        refined = current_feat + gate * correction
+        return refined, gate
+
+
 class PropVSRNet(nn.Module):
     """
     Bidirectional feature propagation over the LR window, output center frame SR.
-    Designed so old checkpoints can load feat/trunk/ups/tail.
+
+    Optional ``causal_post`` adds a lightweight recurrent temporal refiner after
+    the large reconstruction trunk (and after ``ups``), immediately before the
+    RGB tail.  The recurrent state is the previous refined reconstruction
+    feature.  It is motion-warped into the current frame with LRFlow, then used
+    to gate a residual correction.  This leaves the original architecture
+    untouched when ``causal_post=False``.
     """
-    def __init__(self, scale=2, n_feats=64, n_resblocks=40, T=5, prop_blocks=2):
+    def __init__(self, scale=2, n_feats=64, n_resblocks=40, T=5, prop_blocks=2,
+                 causal_post=False, causal_post_blocks=3):
         super().__init__()
         assert T % 2 == 1
         self.scale = scale
         self.T = T
+        self.causal_post = bool(causal_post)
+        self.causal_post_blocks = int(causal_post_blocks)
 
         # keep these names to allow partial checkpoint reuse
         self.feat = nn.Sequential(default_conv(3, n_feats, 3), *[ResBlock(n_feats) for _ in range(8)])
@@ -227,7 +274,48 @@ class PropVSRNet(nn.Module):
         self.fuse_bwd = make_fuser(n_feats * 2)
         self.fuse_center = make_fuser(n_feats * 3)  # [feat_c, h_fwd_c, h_bwd_c]
 
-    def forward(self, lr_stack: list, return_aux: bool = False):
+        self.post_refine = (
+            CausalPostTrunkRefiner(n_feats=n_feats, n_blocks=self.causal_post_blocks)
+            if self.causal_post else None
+        )
+
+    @staticmethod
+    def _flow_to_feature_size(flow, feat):
+        """Resize normalized flow spatially without rescaling its magnitude."""
+        if flow.shape[-2:] == feat.shape[-2:]:
+            return flow
+        return F.interpolate(flow, size=feat.shape[-2:], mode='bilinear', align_corners=True)
+
+    def apply_causal_post(self, current_feat, prev_post_feat=None, flow_prev_to_cur=None,
+                          base_grid=None):
+        """Apply one causal post-trunk recurrence step.
+
+        Returns ``(refined_feature, gate)``.  With no previous state, or when the
+        architecture is disabled, this is an exact identity and ``gate`` is None.
+        """
+        if not self.causal_post or self.post_refine is None or prev_post_feat is None:
+            return current_feat, None
+        if flow_prev_to_cur is None:
+            raise ValueError("flow_prev_to_cur is required when prev_post_feat is supplied")
+        if prev_post_feat.shape[:2] != current_feat.shape[:2]:
+            raise ValueError(
+                f"causal post state shape mismatch: previous={tuple(prev_post_feat.shape)} "
+                f"current={tuple(current_feat.shape)}"
+            )
+        if prev_post_feat.shape[-2:] != current_feat.shape[-2:]:
+            raise ValueError(
+                f"causal post state spatial mismatch: previous={tuple(prev_post_feat.shape[-2:])} "
+                f"current={tuple(current_feat.shape[-2:])}"
+            )
+
+        flow_hr = self._flow_to_feature_size(flow_prev_to_cur, current_feat)
+        if base_grid is None or base_grid.shape[1:3] != current_feat.shape[-2:]:
+            base_grid = make_base_grid(current_feat)
+        prev_warped = warp_with_flow(prev_post_feat, flow_hr, base_grid)
+        return self.post_refine(current_feat, prev_warped)
+
+    def forward(self, lr_stack: list, return_aux: bool = False,
+                prev_post_feat=None, prev_lr=None, return_state: bool = False):
         K = len(lr_stack)
         assert K % 2 == 1
         c = K // 2
@@ -265,25 +353,64 @@ class PropVSRNet(nn.Module):
         fused = self.fuse_center(torch.cat([feats[c], h_fwd[c], h_bwd[c]], dim=1))
 
         out_feat = self.trunk(fused) + fused
-        out = self.tail(self.ups(out_feat))
+        recon_feat = self.ups(out_feat)
+
+        post_gate = None
+        refined_feat = recon_feat
+        if self.causal_post and prev_post_feat is not None:
+            if prev_lr is None:
+                if c <= 0:
+                    raise ValueError("prev_lr must be supplied for causal_post when no previous frame exists in the window")
+                prev_lr = lr_stack[c - 1]
+
+            # The normal sliding/training path already estimated exactly this
+            # previous-center -> current-center flow during forward propagation.
+            # Reuse it rather than invoking LRFlow a second time.
+            if c > 0 and prev_lr is lr_stack[c - 1] and fwd_flows[c] is not None:
+                post_flow = fwd_flows[c]
+            else:
+                post_flow = self.flow(prev_lr, lr_stack[c])
+            refined_feat, post_gate = self.apply_causal_post(
+                recon_feat, prev_post_feat=prev_post_feat, flow_prev_to_cur=post_flow
+            )
+
+        out = self.tail(refined_feat)
 
         if return_aux:
             aux["fwd_flows"] = fwd_flows
             aux["bwd_flows"] = bwd_flows
+            if self.causal_post:
+                aux["post_gate"] = post_gate
+
+        if return_aux and return_state:
+            return out, aux, refined_feat
+        if return_aux:
             return out, aux
+        if return_state:
+            return out, refined_feat
         return out
 
     @torch.no_grad()
     def infer_sequence(self, lr_seq: List[torch.Tensor], T=5):
-        # same sliding-window inference pattern as VSRNet
         K = len(lr_seq); r = T // 2
         def mirror(i):
             if i < 0: return -i
             if i >= K: return 2*K - i - 2
             return i
         outputs = []
+        post_state = None
         for t in range(K):
             window = [lr_seq[mirror(t+dt)] for dt in range(-r, r+1)]
-            out = self.forward(window)
+            if self.causal_post:
+                prev_lr = lr_seq[t - 1] if t > 0 else None
+                out, post_state = self.forward(
+                    window,
+                    prev_post_feat=post_state,
+                    prev_lr=prev_lr,
+                    return_state=True,
+                )
+            else:
+                out = self.forward(window)
             outputs.append(out.clamp(0, 1))
         return outputs
+

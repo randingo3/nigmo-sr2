@@ -104,7 +104,7 @@ def maybe_compile_model(model: torch.nn.Module, device: torch.device, mode: str 
         print("[compile] Recommended: --compile_mode max-autotune-no-cudagraphs")
 
     compile_mode = None if mode == "default" else mode
-    names = ["feat", "trunk", "flow", "fuse_fwd", "fuse_bwd", "fuse_center"]
+    names = ["feat", "trunk", "flow", "fuse_fwd", "fuse_bwd", "fuse_center", "post_refine"]
     compiled = []
     try:
         for name in names:
@@ -164,7 +164,8 @@ def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: 
                    distill_root: str = "",
                    distill_crop: int = 64, distill_lr: float = 2e-5,
                    distill_out: str = "", distill_rebuild: bool = False,
-                   distill_seed: int = 1234):
+                   distill_seed: int = 1234, causal_post: bool = False,
+                   causal_post_blocks: int = 3):
     print(f"[load] loading generator from: {weights}")
 
     obj = torch.load(weights, map_location="cpu")
@@ -175,6 +176,12 @@ def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: 
 
     sd = { (k[7:] if k.startswith("module.") else k): v
            for k, v in sd.items() if isinstance(v, torch.Tensor) }
+
+    ckpt_has_causal_post = any(k.startswith("post_refine.") for k in sd)
+    if causal_post and not ckpt_has_causal_post:
+        print("[causal-post] checkpoint has no post_refine weights; zero-init identity refiner will be used.")
+    elif ckpt_has_causal_post and not causal_post:
+        print("[causal-post] WARNING: checkpoint contains post_refine weights but --causal_post is off; they will be ignored.")
 
     if temporal_mode == "propagation":
         teacher_blocks = infer_trunk_depth(sd)
@@ -202,6 +209,8 @@ def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: 
                 out_path=(distill_out or None),
                 rebuild=distill_rebuild,
                 seed=distill_seed,
+                causal_post=causal_post,
+                causal_post_blocks=causal_post_blocks,
             )
             print(
                 f"[distill] {'KD completed' if ran_kd else 'student cache loaded'} | "
@@ -213,7 +222,10 @@ def load_generator(weights: str, device, scale: int, n_feats: int, n_resblocks: 
                     f"[distill] skipped: requested {n_resblocks} blocks is not smaller "
                     f"than checkpoint's {teacher_blocks}"
                 )
-            G = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T)
+            G = PropVSRNet(
+                scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T,
+                causal_post=causal_post, causal_post_blocks=causal_post_blocks
+            )
             inc = G.load_state_dict(sd, strict=False)
             print(
                 f"[load] loaded with strict=False | missing={len(inc.missing_keys)} "
@@ -294,16 +306,12 @@ def _vsr_forward_from_feats(model: VSRNet, feats: List[torch.Tensor]) -> torch.T
 
 def _prop_forward_from_cached(model: PropVSRNet, feats: List[torch.Tensor],
                               fwd_flows: List[torch.Tensor], bwd_flows: List[torch.Tensor],
-                              base_grid: torch.Tensor) -> torch.Tensor:
-    """PropVSR center reconstruction using cached features, flows and sampling grid.
+                              base_grid: torch.Tensor, prev_post_feat=None,
+                              post_flow=None):
+    """PropVSR center reconstruction using cached features/flows/grid.
 
-    Only propagation states that can reach the center are evaluated.  States
-    beyond the center are never consumed by ``fuse_center`` and therefore do
-    not affect the output.
-
-    Flow cache convention for each adjacent pair i,i+1:
-      fwd_flows[i] = flow(frame[i],   frame[i+1])
-      bwd_flows[i] = flow(frame[i+1], frame[i])
+    Returns ``(sr, post_state)``. ``post_state`` is the refined reconstruction
+    feature used by the optional causal post-trunk recurrence; otherwise None.
     """
     K = len(feats)
     c = K // 2
@@ -328,28 +336,38 @@ def _prop_forward_from_cached(model: PropVSRNet, feats: List[torch.Tensor],
 
     fused = model.fuse_center(torch.cat([feats[c], h_fwd_c, h_bwd_c], dim=1))
     out_feat = model.trunk(fused) + fused
-    return model.tail(model.ups(out_feat))
+    recon_feat = model.ups(out_feat)
+
+    post_state = None
+    if getattr(model, "causal_post", False):
+        refined_feat, _ = model.apply_causal_post(
+            recon_feat,
+            prev_post_feat=prev_post_feat,
+            flow_prev_to_cur=post_flow,
+        )
+        post_state = refined_feat
+    else:
+        refined_feat = recon_feat
+
+    return model.tail(refined_feat), post_state
 
 @torch.inference_mode()
-def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: int, precision: str) -> List[torch.Tensor]:
+def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: int, precision: str,
+                            initial_post_state=None, initial_prev_lr_cpu=None,
+                            return_post_state: bool = False):
     """
-    frames_cpu: list of [1,3,H,W] CPU tensors (normally pinned).
+    Fast sliding-window inference with feature/flow/grid caching.
 
-    Optimizations:
-      * frame features are cached across overlapping windows;
-      * PropVSR adjacent flows are cached and only the two new edge flows are
-        computed after each one-frame slide;
-      * one normalized warp base grid is reused for the entire fixed-resolution
-        sequence/segment;
-      * PropVSR propagation stops once each direction reaches the center.
+    When ``model.causal_post`` is enabled, the refined post-trunk feature is
+    carried frame-to-frame.  ``initial_post_state`` and ``initial_prev_lr_cpu``
+    allow that state to continue cleanly across ``--max_seq_len`` video chunks.
     """
     if len(frames_cpu) == 0:
-        return []
+        return ([], initial_post_state) if return_post_state else []
     if T % 2 != 1:
         raise ValueError("T must be odd")
     r = T // 2
 
-    # Preserve the script's existing edge behavior: repeat first/last frames.
     left = [frames_cpu[0] for _ in range(r)]
     right = [frames_cpu[-1] for _ in range(r)]
     seq = left + frames_cpu + right
@@ -363,16 +381,21 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
         gpu_frames.append(x)
 
     is_prop = isinstance(model, PropVSRNet)
+    is_causal_post = is_prop and getattr(model, "causal_post", False)
     fwd_flows: deque = deque(maxlen=max(T - 1, 1))
     bwd_flows: deque = deque(maxlen=max(T - 1, 1))
     base_grid = None
+    post_state = initial_post_state
+    external_prev_lr_gpu = None
+
+    if is_causal_post and post_state is not None and initial_prev_lr_cpu is not None:
+        external_prev_lr_gpu = initial_prev_lr_cpu.to(device, non_blocking=True).to(memory_format=torch.channels_last)
 
     with _autocast_ctx(device, precision):
         for x in list(gpu_frames):
             feats.append(model.feat(x))
 
         if is_prop:
-            # The grid dtype should match propagated feature tensors.
             base_grid = make_base_grid(feats[0])
             gf = list(gpu_frames)
             for i in range(T - 1):
@@ -382,9 +405,20 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
     for t in range(len(frames_cpu)):
         with _autocast_ctx(device, precision):
             if is_prop:
-                sr = _prop_forward_from_cached(
-                    model, list(feats), list(fwd_flows), list(bwd_flows), base_grid
+                post_flow = None
+                if is_causal_post and post_state is not None:
+                    if t == 0 and external_prev_lr_gpu is not None:
+                        post_flow = model.flow(external_prev_lr_gpu, list(gpu_frames)[r])
+                    else:
+                        # Pair (c-1 -> c) is previous output center -> current center.
+                        post_flow = list(fwd_flows)[r - 1]
+
+                sr, new_post_state = _prop_forward_from_cached(
+                    model, list(feats), list(fwd_flows), list(bwd_flows), base_grid,
+                    prev_post_feat=post_state, post_flow=post_flow,
                 )
+                if is_causal_post:
+                    post_state = new_post_state
             else:
                 sr = _vsr_forward_from_feats(model, list(feats))
 
@@ -396,8 +430,6 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
             with _autocast_ctx(device, precision):
                 nxt_feat = model.feat(nxt)
                 if is_prop:
-                    # All interior adjacent flows remain valid after the window
-                    # slides; append just the new right-edge pair in each direction.
                     fwd_new = model.flow(old_last, nxt)
                     bwd_new = model.flow(nxt, old_last)
 
@@ -407,7 +439,7 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
                 fwd_flows.append(fwd_new)
                 bwd_flows.append(bwd_new)
 
-    return out_list
+    return (out_list, post_state) if return_post_state else out_list
 
 # ------------------------
 # IO / encoding
@@ -448,6 +480,8 @@ def process_video(model, device, T, in_path, out_path, max_seq_len=0, precision=
         seg_size = 1 << 30  # tolerate containers that report unknown frame_count
     global_frame_idx = 0
     start_time = time.time()
+    post_state = None
+    prev_lr_cpu = None
 
     try:
         while True:
@@ -462,7 +496,16 @@ def process_video(model, device, T, in_path, out_path, max_seq_len=0, precision=
             if not frames_cpu:
                 break
 
-            sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
+            if isinstance(model, PropVSRNet) and getattr(model, "causal_post", False):
+                sr_frames, post_state = stream_sequence_SR_fast(
+                    model, frames_cpu, device, T, precision,
+                    initial_post_state=post_state,
+                    initial_prev_lr_cpu=prev_lr_cpu,
+                    return_post_state=True,
+                )
+                prev_lr_cpu = frames_cpu[-1]
+            else:
+                sr_frames = stream_sequence_SR_fast(model, frames_cpu, device, T, precision)
             for sr in sr_frames:
                 try:
                     ff.stdin.write(tensor_to_rgb24_bytes(sr))
@@ -527,6 +570,10 @@ def main():
     ap.add_argument("--align_feats", type=int, default=64)
     ap.add_argument("--temporal_mode", type=str, default="propagation",
                     choices=["offset_attn", "stack_only", "propagation"])
+    ap.add_argument("--causal_post", action="store_true",
+                    help="Enable causal recurrent post-trunk temporal refinement (PropVSR only)")
+    ap.add_argument("--causal_post_blocks", type=int, default=3,
+                    help="Residual blocks in the causal post-trunk refiner")
     ap.add_argument("--device", type=str, default="cuda")
     ap.add_argument("--out_img_ext", type=str, default="png", choices=["png","webp"])
     ap.add_argument("--max_seq_len", type=int, default=0, help="Optional: segment size for very long videos")
@@ -554,6 +601,13 @@ def main():
                     help="Attempt torch.compile even on native Windows CUDA")
     args = ap.parse_args()
 
+    if args.causal_post and args.temporal_mode != "propagation":
+        ap.error("--causal_post is currently supported only with --temporal_mode propagation.")
+    if args.causal_post_blocks < 0:
+        ap.error("--causal_post_blocks must be >= 0.")
+    if args.causal_post and args.T < 3:
+        ap.error("--causal_post requires --T >= 3 so a previous center frame is available.")
+
     use_cuda = torch.cuda.is_available() and args.device == "cuda"
     device = torch.device("cuda" if use_cuda else "cpu")
 
@@ -566,6 +620,7 @@ def main():
         distill_crop=args.distill_crop, distill_lr=args.distill_lr,
         distill_out=args.distill_out, distill_rebuild=args.distill_rebuild,
         distill_seed=args.distill_seed,
+        causal_post=args.causal_post, causal_post_blocks=args.causal_post_blocks,
     )
     G = maybe_compile_model(G, device, args.compile_mode, args.compile_force)
 
