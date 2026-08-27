@@ -1,0 +1,2 @@
+python train_basicvsrpp.py --host local --exp_name monsteroverfit_basicvsrpp_temporal_x2 --dataset monsteroverfit --scale 2 --T 30 --batch 1 --hr_crop 256 --mid_channels 64 --num_blocks 7 --steps 200000 --lr 1e-4  --spynet_weights auto --spynet_lr_mult 0.25 --fix_spynet 5000 --amp --val_every 500 --val_save_every 500 --val_crop 256
+pause
