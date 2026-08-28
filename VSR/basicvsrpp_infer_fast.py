@@ -77,6 +77,7 @@ def load_model(path: str, device, args):
         reconstruction_blocks=int(pick("reconstruction_blocks", args.reconstruction_blocks)),
         deform_groups=int(pick("deform_groups", args.deform_groups)),
         max_residue_magnitude=float(pick("max_residue_magnitude", args.max_residue_magnitude)),
+        propagation_mode=str(pick("propagation_mode", args.propagation_mode)),
     )
     sd = extract_generator_state(obj)
     inc = model.load_state_dict(sd, strict=True)
@@ -250,6 +251,10 @@ def main():
     ap.add_argument("--reconstruction_blocks", type=int, default=5)
     ap.add_argument("--deform_groups", type=int, default=16)
     ap.add_argument("--max_residue_magnitude", type=float, default=10.0)
+    ap.add_argument(
+        "--propagation_mode", choices=["native", "output_quarter"], default="native",
+        help="Used only for old checkpoints without embedded architecture metadata",
+    )
     args = ap.parse_args()
 
     use_cuda = torch.cuda.is_available() and args.device == "cuda"

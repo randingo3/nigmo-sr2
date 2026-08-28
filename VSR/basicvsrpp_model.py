@@ -48,6 +48,16 @@ class ResidualBlockNoBN(nn.Module):
         self.conv2 = nn.Conv2d(channels, channels, 3, 1, 1)
         self.relu = nn.ReLU(inplace=True)
 
+        # Match BasicSR/MMEditing ResidualBlockNoBN initialization: Kaiming
+        # normal weights scaled by 0.1, zero bias. This keeps deep residual
+        # backbones close to identity at initialization.
+        for conv in (self.conv1, self.conv2):
+            nn.init.kaiming_normal_(conv.weight)
+            with torch.no_grad():
+                conv.weight.mul_(0.1)
+            if conv.bias is not None:
+                nn.init.zeros_(conv.bias)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res = self.conv2(self.relu(self.conv1(x))) * self.res_scale
         return x + res
@@ -88,7 +98,7 @@ def flow_warp(
     x: torch.Tensor,
     flow: torch.Tensor,
     *,
-    padding_mode: str = "border",
+    padding_mode: str = "zeros",
     align_corners: bool = True,
 ) -> torch.Tensor:
     """Warp x using pixel-space flow.
@@ -363,9 +373,21 @@ class SecondOrderDeformableAlignment(nn.Module):
 
 
 class BasicVSRPlusPlusRepo(nn.Module):
-    """BasicVSR++ adapted to this repository and x1/x2/x4 scaling."""
+    """BasicVSR++ adapted to this repository and x1/x2/x4 scaling.
+
+    ``propagation_mode='native'`` performs the expensive four-branch temporal
+    grid at the input/LR resolution.
+
+    ``propagation_mode='output_quarter'`` generalizes the legacy
+    ``is_low_res_input=False`` design: the temporal grid always runs at one
+    quarter of the *output* resolution. Therefore x1 uses two stride-2 feature
+    convolutions, x2 uses one, and x4 uses none. Flow is estimated at the same
+    propagation resolution and the reconstruction head upsamples from that grid
+    to the requested output resolution.
+    """
 
     BRANCHES = ("backward_1", "forward_1", "backward_2", "forward_2")
+    PROPAGATION_MODES = ("native", "output_quarter")
 
     def __init__(
         self,
@@ -376,10 +398,15 @@ class BasicVSRPlusPlusRepo(nn.Module):
         reconstruction_blocks: int = 5,
         deform_groups: int = 16,
         max_residue_magnitude: float = 10.0,
+        propagation_mode: str = "native",
     ):
         super().__init__()
         if scale not in (1, 2, 4):
             raise ValueError("This repo adaptation currently supports scale 1, 2, or 4.")
+        if propagation_mode not in self.PROPAGATION_MODES:
+            raise ValueError(
+                f"propagation_mode must be one of {self.PROPAGATION_MODES}, got {propagation_mode!r}"
+            )
         self.scale = int(scale)
         self.mid_channels = int(mid_channels)
         self.num_blocks = int(num_blocks)
@@ -387,9 +414,20 @@ class BasicVSRPlusPlusRepo(nn.Module):
         self.reconstruction_blocks = int(reconstruction_blocks)
         self.deform_groups = int(deform_groups)
         self.max_residue_magnitude = float(max_residue_magnitude)
+        self.propagation_mode = str(propagation_mode)
+
+        # output_quarter means temporal features live at output_resolution / 4.
+        # For supported powers-of-two scales this gives x1 -> /4 input, x2 ->
+        # /2 input, x4 -> native input. Native mode always uses /1 input.
+        self.propagation_downsample = (
+            1 if self.propagation_mode == "native" else 4 // self.scale
+        )
+        self.reconstruction_scale = self.scale * self.propagation_downsample
+        if self.reconstruction_scale not in (1, 2, 4):
+            raise AssertionError("internal reconstruction scale must be 1, 2, or 4")
 
         self.spynet = SPyNet()
-        self.feat_extract = ResidualBlocksWithInputConv(3, mid_channels, feat_blocks)
+        self.feat_extract = self._make_feature_extractor()
 
         self.deform_align = nn.ModuleDict()
         self.backbone = nn.ModuleDict()
@@ -411,12 +449,14 @@ class BasicVSRPlusPlusRepo(nn.Module):
             reconstruction_blocks,
         )
 
-        if scale == 4:
+        # The head upsamples from the propagation grid to final output. In
+        # output_quarter mode this is always x4, matching the legacy same-size
+        # BasicVSR++ reconstruction strategy.
+        if self.reconstruction_scale == 4:
             self.upsample1 = PixelShufflePack(mid_channels, mid_channels, 2)
             self.upsample2 = PixelShufflePack(mid_channels, 64, 2)
             post_channels = 64
-        elif scale == 2:
-            # BasicVSR/++ x2 is the x4 head with one x2 PixelShuffle stage removed.
+        elif self.reconstruction_scale == 2:
             self.upsample1 = PixelShufflePack(mid_channels, 64, 2)
             self.upsample2 = None
             post_channels = 64
@@ -429,6 +469,28 @@ class BasicVSRPlusPlusRepo(nn.Module):
         self.conv_last = nn.Conv2d(64, 3, 3, 1, 1)
         self.lrelu = nn.LeakyReLU(negative_slope=0.1, inplace=True)
 
+    def _make_feature_extractor(self) -> nn.Module:
+        if self.propagation_downsample == 1:
+            # Preserve the original repo-native key layout for native-mode
+            # checkpoint compatibility.
+            return ResidualBlocksWithInputConv(3, self.mid_channels, self.feat_blocks)
+
+        layers: List[nn.Module] = []
+        in_channels = 3
+        stages = int(math.log2(self.propagation_downsample))
+        for _ in range(stages):
+            layers.extend([
+                nn.Conv2d(in_channels, self.mid_channels, 3, 2, 1),
+                nn.LeakyReLU(negative_slope=0.1, inplace=True),
+            ])
+            in_channels = self.mid_channels
+        layers.append(
+            ResidualBlocksWithInputConv(
+                self.mid_channels, self.mid_channels, self.feat_blocks
+            )
+        )
+        return nn.Sequential(*layers)
+
     def arch_config(self) -> Dict[str, object]:
         return {
             "scale": self.scale,
@@ -438,7 +500,24 @@ class BasicVSRPlusPlusRepo(nn.Module):
             "reconstruction_blocks": self.reconstruction_blocks,
             "deform_groups": self.deform_groups,
             "max_residue_magnitude": self.max_residue_magnitude,
+            "propagation_mode": self.propagation_mode,
+            "propagation_downsample": self.propagation_downsample,
+            "reconstruction_scale": self.reconstruction_scale,
         }
+
+    def _propagation_rgb(self, lqs: torch.Tensor, size: Tuple[int, int]) -> torch.Tensor:
+        if self.propagation_downsample == 1:
+            return lqs
+        n, t, c, _, _ = lqs.shape
+        # Legacy same-size BasicVSR++ computes SPyNet on bicubically downsampled
+        # RGB, not by estimating native flow then resizing it afterward.
+        x = F.interpolate(
+            lqs.reshape(-1, c, lqs.size(-2), lqs.size(-1)),
+            size=size,
+            mode="bicubic",
+            align_corners=False,
+        )
+        return x.view(n, t, c, size[0], size[1])
 
     def compute_flow(self, lqs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         n, t, c, h, w = lqs.shape
@@ -479,6 +558,8 @@ class BasicVSRPlusPlusRepo(nn.Module):
                 else:
                     flow_idx = idx - 1
                 flow_n1 = flows[:, flow_idx]
+                # BasicVSR++ propagation uses zero padding. SPyNet itself calls
+                # flow_warp(..., padding_mode='border') explicitly.
                 cond_n1 = flow_warp(feat_prop, flow_n1)
 
                 feat_n2 = torch.zeros_like(feat_prop)
@@ -488,10 +569,8 @@ class BasicVSRPlusPlusRepo(nn.Module):
                 if step_i > 1:
                     feat_n2 = out_branch[-2]
                     if "backward" in module_name:
-                        # First-order current idx -> idx+1; previous flow links idx+1 -> idx+2.
                         flow_prev = flows[:, idx + 1]
                     else:
-                        # First-order current idx -> idx-1; previous flow links idx-1 -> idx-2.
                         flow_prev = flows[:, idx - 2]
                     flow_n2 = flow_n1 + flow_warp(flow_prev, flow_n1)
                     cond_n2 = flow_warp(feat_n2, flow_n2)
@@ -550,22 +629,111 @@ class BasicVSRPlusPlusRepo(nn.Module):
         n, t, c, h, w = lqs.shape
         if t < 3:
             raise ValueError("BasicVSR++ second-order propagation needs at least 3 frames.")
-        # Official SPyNet path expects at least 64x64 LR input for robust pyramid use.
-        if h < 64 or w < 64:
-            raise ValueError(f"LR input must be at least 64x64; got {h}x{w}")
+        if h % self.propagation_downsample != 0 or w % self.propagation_downsample != 0:
+            raise ValueError(
+                f"{self.propagation_mode} requires LR H/W divisible by "
+                f"{self.propagation_downsample}; got {h}x{w}"
+            )
 
         spatial = self.feat_extract(lqs.reshape(-1, c, h, w))
-        spatial = spatial.view(n, t, self.mid_channels, h, w)
+        ph, pw = spatial.shape[-2:]
+        if ph < 64 or pw < 64:
+            raise ValueError(
+                f"propagation/flow resolution must be at least 64x64; got {ph}x{pw}. "
+                f"With mode={self.propagation_mode!r}, scale={self.scale}, this input "
+                f"needs to be at least {64*self.propagation_downsample}x"
+                f"{64*self.propagation_downsample}."
+            )
+        spatial = spatial.view(n, t, self.mid_channels, ph, pw)
         feats: Dict[str, List[torch.Tensor]] = {
             "spatial": [spatial[:, i] for i in range(t)]
         }
 
-        flows_forward, flows_backward = self.compute_flow(lqs)
+        flow_lqs = self._propagation_rgb(lqs, (ph, pw))
+        flows_forward, flows_backward = self.compute_flow(flow_lqs)
         self._propagate(feats, flows_backward, "backward_1")
         self._propagate(feats, flows_forward, "forward_1")
         self._propagate(feats, flows_backward, "backward_2")
         self._propagate(feats, flows_forward, "forward_2")
         return self._reconstruct(lqs, feats)
+
+
+def _feature_body_prefix(scale: int, propagation_mode: str) -> str:
+    down = 1 if propagation_mode == "native" else 4 // int(scale)
+    if down == 1:
+        return "feat_extract.main."
+    # Each stride-2 stage contributes Conv + LeakyReLU = two Sequential slots;
+    # the ResidualBlocksWithInputConv body is appended after those slots.
+    return f"feat_extract.{2 * int(math.log2(down))}.main."
+
+
+def load_pretrained_flexible(
+    model: BasicVSRPlusPlusRepo,
+    obj,
+) -> Tuple[torch.nn.modules.module._IncompatibleKeys, Dict[str, object]]:
+    """Load a repo-native checkpoint as pretraining, including cross-mode use.
+
+    Same-name/same-shape tensors are transferred first. Across propagation
+    modes, the first RGB feature convolution and the ResidualBlockNoBN stack are
+    additionally mapped between the native and downsampled extractor layouts.
+    New downsampling/body-projection/upsampling layers remain freshly initialized.
+    This is intentionally for ``--pretrained``; exact ``--resume`` stays strict.
+    """
+    src = extract_generator_state(obj)
+    src_arch = obj.get("arch", {}) if isinstance(obj, dict) else {}
+    src_scale = int(src_arch.get("scale", model.scale))
+    src_mode = str(src_arch.get("propagation_mode", "native"))
+    dst = model.state_dict()
+    selected: Dict[str, torch.Tensor] = {}
+
+    # Straight transfer for the large shared majority of the network.
+    for k, v in src.items():
+        if k in dst and dst[k].shape == v.shape:
+            selected[k] = v
+
+    # Mode-aware feature extractor transfer.
+    if src_mode != model.propagation_mode or src_scale != model.scale:
+        src_down = 1 if src_mode == "native" else 4 // src_scale
+        dst_down = model.propagation_downsample
+
+        src_rgb_prefix = "feat_extract.main.0" if src_down == 1 else "feat_extract.0"
+        dst_rgb_prefix = "feat_extract.main.0" if dst_down == 1 else "feat_extract.0"
+        for suffix in ("weight", "bias"):
+            sk = f"{src_rgb_prefix}.{suffix}"
+            dk = f"{dst_rgb_prefix}.{suffix}"
+            if sk in src and dk in dst and src[sk].shape == dst[dk].shape:
+                selected[dk] = src[sk]
+
+        src_body = _feature_body_prefix(src_scale, src_mode)
+        dst_body = _feature_body_prefix(model.scale, model.propagation_mode)
+        # Index 0 is the body's input projection; it changes 3->C vs C->C
+        # across modes. Residual blocks start at Sequential index 2 and are
+        # logically equivalent, so map those explicitly.
+        for sk, v in src.items():
+            if not sk.startswith(src_body):
+                continue
+            tail = sk[len(src_body):]
+            first = tail.split(".", 1)[0]
+            if not first.isdigit() or int(first) < 2:
+                continue
+            dk = dst_body + tail
+            if dk in dst and dst[dk].shape == v.shape:
+                selected[dk] = v
+
+    inc = model.load_state_dict(selected, strict=False)
+    total_dst = sum(v.numel() for v in dst.values())
+    loaded_dst = sum(dst[k].numel() for k in selected)
+    info: Dict[str, object] = {
+        "source_arch": src_arch,
+        "source_mode": src_mode,
+        "source_scale": src_scale,
+        "loaded_tensors": len(selected),
+        "source_tensors": len(src),
+        "loaded_fraction": loaded_dst / max(1, total_dst),
+        "missing": list(inc.missing_keys),
+        "unexpected": list(inc.unexpected_keys),
+    }
+    return inc, info
 
 
 def extract_generator_state(obj) -> Dict[str, torch.Tensor]:

@@ -21,7 +21,8 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 import torchvision.utils as vutils
 
-from basicvsrpp_model import BasicVSRPlusPlusRepo, extract_generator_state
+from basicvsrpp_model import (BasicVSRPlusPlusRepo, extract_generator_state,
+                                 load_pretrained_flexible)
 from basicvsrpp_data import BasicVSRPPClipDataset, BasicVSRPPValDataset
 from metrics import psnr, ssim
 
@@ -81,16 +82,14 @@ def validate(
 ) -> Tuple[float, float]:
     model.eval()
     p_vals, s_vals = [], []
-    amp_ctx = torch.cuda.amp.autocast if device.type == "cuda" else None
-
     for lr, hr, names in loader:
         # DataLoader adds B=1: [1,T,3,H,W]
         lr = lr.to(device, non_blocking=True)
         hr = hr.to(device, non_blocking=True)
         lr, hr = center_crop_pair(lr, hr, val_crop, scale)
 
-        if amp_ctx is not None:
-            with amp_ctx(enabled=amp):
+        if device.type == "cuda":
+            with torch.amp.autocast("cuda", enabled=amp):
                 sr = model(lr)
         else:
             sr = model(lr)
@@ -118,17 +117,22 @@ def validate(
 
 
 def load_pretrained_model(model, path: str, device):
-    obj = torch.load(path, map_location=device)
-    sd = extract_generator_state(obj)
-    inc = model.load_state_dict(sd, strict=False)
+    obj = torch.load(path, map_location="cpu")
+    inc, info = load_pretrained_flexible(model, obj)
+    src_arch = info["source_arch"]
     print(
-        f"[pretrained] loaded {path} | missing={len(inc.missing_keys)} "
-        f"unexpected={len(inc.unexpected_keys)}"
+        f"[pretrained] loaded {path} | source_mode={info['source_mode']} "
+        f"source_scale={info['source_scale']} | tensors={info['loaded_tensors']}/"
+        f"{info['source_tensors']} | parameter_coverage={100*info['loaded_fraction']:.1f}% | "
+        f"missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}"
     )
+    if src_arch:
+        print(f"[pretrained] source arch={src_arch}")
     if inc.missing_keys:
-        print(f"[pretrained] first missing: {inc.missing_keys[:12]}")
+        print(f"[pretrained] newly initialized / unmapped (first 16): {inc.missing_keys[:16]}")
     if inc.unexpected_keys:
         print(f"[pretrained] first unexpected: {inc.unexpected_keys[:12]}")
+    model.to(device)
 
 
 def main():
@@ -148,6 +152,13 @@ def main():
     ap.add_argument("--reconstruction_blocks", type=int, default=5)
     ap.add_argument("--deform_groups", type=int, default=16)
     ap.add_argument("--max_residue_magnitude", type=float, default=10.0)
+    ap.add_argument(
+        "--propagation_mode",
+        choices=["native", "output_quarter"],
+        default="native",
+        help=("native: temporal grid at LR/input resolution; output_quarter: "
+              "temporal grid at one-quarter final output resolution"),
+    )
 
     # clips / augmentation
     ap.add_argument("--T", type=int, default=30, help="Training clip length; official REDS BasicVSR++ uses 30")
@@ -192,6 +203,26 @@ def main():
     args = ap.parse_args()
     if args.hr_crop % args.scale != 0:
         raise ValueError("--hr_crop must be divisible by --scale")
+    prop_down = 1 if args.propagation_mode == "native" else 4 // args.scale
+    lr_crop = args.hr_crop // args.scale
+    if lr_crop % prop_down != 0:
+        raise ValueError(
+            f"LR crop {lr_crop} must be divisible by propagation downsample {prop_down}"
+        )
+    if lr_crop // prop_down < 64:
+        raise ValueError(
+            f"Propagation crop would be {lr_crop // prop_down}px; BasicVSR++ SPyNet "
+            "path requires at least 64px. Increase --hr_crop."
+        )
+    if args.val_crop and args.val_crop > 0:
+        if args.val_crop % args.scale != 0:
+            raise ValueError("--val_crop must be divisible by --scale")
+        val_lr = args.val_crop // args.scale
+        if val_lr // prop_down < 64:
+            raise ValueError(
+                f"--val_crop gives only {val_lr // prop_down}px propagation resolution; "
+                "use at least 256 for output_quarter."
+            )
 
     torch.backends.cudnn.benchmark = True
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -238,6 +269,7 @@ def main():
         reconstruction_blocks=args.reconstruction_blocks,
         deform_groups=args.deform_groups,
         max_residue_magnitude=args.max_residue_magnitude,
+        propagation_mode=args.propagation_mode,
     ).to(device)
 
     # Load generator/SPyNet before optimizer creation.
@@ -267,12 +299,22 @@ def main():
         T_max=args.steps,
         eta_min=args.eta_min,
     )
-    scaler = torch.cuda.amp.GradScaler(enabled=args.amp and device.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=args.amp and device.type == "cuda")
 
     start_step = 0
     best_psnr = -1e9
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
+        resume_arch = ckpt.get("arch", {}) if isinstance(ckpt, dict) else {}
+        resume_mode = resume_arch.get("propagation_mode", "native")
+        resume_scale = int(resume_arch.get("scale", args.scale))
+        if resume_mode != args.propagation_mode or resume_scale != args.scale:
+            raise RuntimeError(
+                "--resume requires the exact same architecture. Checkpoint is "
+                f"scale={resume_scale}, propagation_mode={resume_mode!r}; requested "
+                f"scale={args.scale}, propagation_mode={args.propagation_mode!r}. "
+                "Use --pretrained instead for cross-mode/cross-head transfer."
+            )
         model.load_state_dict(extract_generator_state(ckpt), strict=True)
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
@@ -333,7 +375,7 @@ def main():
 
         optimizer.zero_grad(set_to_none=True)
         if device.type == "cuda":
-            with torch.cuda.amp.autocast(enabled=args.amp):
+            with torch.amp.autocast("cuda", enabled=args.amp):
                 sr = model(lr)
                 loss = charbonnier(sr, hr, eps=args.charb_eps)
         else:
