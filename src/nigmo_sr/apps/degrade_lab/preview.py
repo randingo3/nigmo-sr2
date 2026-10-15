@@ -7,20 +7,29 @@ depends on nothing but the previous image; results are identical to running
 the whole script.
 """
 from collections import OrderedDict
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from .chain import Chain, FilterBlock, call_text
 from .sandbox import run_user_script
 
 
 def linear_steps(chain: Chain) -> List[str]:
-    """Expressions of the active filters, in order (``img`` is the input)."""
-    return [call_text(b, "img") for b in chain.blocks if isinstance(b, FilterBlock) and b.enabled]
+    """Expressions of the active filters, in order (the dialect's work variable is the input)."""
+    w = chain.dialect.work
+    return [call_text(b, w) for b in chain.blocks if isinstance(b, FilterBlock) and b.enabled]
+
+
+def run_image_step(img, expr: str):
+    out, _ = run_user_script(img, f"img = src_img\nimg = {expr}\nout_img = img\n")
+    return out
 
 
 class StepCache:
-    def __init__(self, max_items: int = 24):
+    """``run_step(input, expression) -> output`` runs one filter (image or clip)."""
+
+    def __init__(self, max_items: int = 24, run_step: Optional[Callable] = None):
         self.max_items = max_items
+        self.run_step = run_step or run_image_step
         self._items: "OrderedDict[Tuple, object]" = OrderedDict()
 
     def clear(self):
@@ -36,8 +45,10 @@ class StepCache:
                 start, img = i, self._items[key]
                 break
         for i in range(start, len(steps)):
-            img, _ = run_user_script(img, f"img = src_img\nimg = {steps[i]}\nout_img = img\n")
+            img = self.run_step(img, steps[i])
             self._items[(id(src), tuple(steps[:i + 1]))] = img
             while len(self._items) > self.max_items:
                 self._items.popitem(last=False)
-        return (img if steps else src.copy()), len(steps) - start
+        if not steps:
+            img = src.copy() if hasattr(src, "copy") else src
+        return img, len(steps) - start

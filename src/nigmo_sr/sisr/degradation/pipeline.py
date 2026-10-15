@@ -109,7 +109,7 @@ def _resize_target(img: Image.Image, step: Dict[str, Any], out_size, default_sca
         return (int(out_size[0]), int(out_size[1]))
     if "size" in step:
         return tuple(step["size"])
-    scale_factor = int(step.get("scale_factor", default_scale))
+    scale_factor = float(step.get("scale_factor", default_scale))
     return (max(1, int(round(img.size[0] / scale_factor))), max(1, int(round(img.size[1] / scale_factor))))
 
 
@@ -158,6 +158,17 @@ def _horizontal_smear(img, s, log, ctx):
     return horizontal_smear(img, s.get("radius", 1))
 
 
+def _box_blur(img, s, log, ctx):
+    _op(log, f"box_blur({s['radius']})")
+    return img.filter(ImageFilter.BoxBlur(float(s["radius"])))
+
+
+def _median(img, s, log, ctx):
+    size = int(round(s.get("size", 3))) | 1  # median size must be odd
+    _op(log, f"median({size})")
+    return img.filter(ImageFilter.MedianFilter(size))
+
+
 def _jpeg(img, s, log, ctx):
     log["jpeg_quality"] = int(round(s["quality"]))
     _op(log, f"jpeg({log['jpeg_quality']})")
@@ -178,6 +189,8 @@ STEP_HANDLERS: Dict[str, Callable] = {
     "vertical_smear": _vertical_smear,
     "horizontal_smear": _horizontal_smear,
     "jpeg": _jpeg,
+    "box_blur": _box_blur,
+    "median": _median,
 }
 
 

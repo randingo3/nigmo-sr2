@@ -1,0 +1,85 @@
+"""Filters available to video degradation: every image filter (applied per frame)
+plus temporal filters that see the whole clip.
+
+``VIDEO_FILTER_SPECS`` drives the Video Script Lab (Add Filter menu, controls);
+``EXPORT_OPS`` maps each lab filter to a training-preset step ``op`` so a lab
+chain can be exported to ``presets/training.py``.
+"""
+from typing import Dict, List, Tuple
+
+from ...sisr.degradation.filter_specs import FILTER_SPECS, C, F, FilterSpec, I
+
+TEMPORAL_SPECS: List[FilterSpec] = [
+    FilterSpec("micro_shimmer", "Micro Shimmer", "Temporal", "call", "micro_shimmer",
+               (F("amplitude", 0.35, 0, 2, 0.01, label="amplitude (px)"),
+                F("detail_sigma", 1.2, 0.3, 5, 0.05, label="detail size"),
+                F("gain_jitter", 0.12, 0, 0.6, 0.01, label="detail flicker"),
+                F("field_scale", 24.0, 2, 128, 1, label="wobble scale (px)"),
+                F("persistence", 0.0, 0, 0.95, 0.01, label="persistence"),
+                C("luma_only", True, (True, False), label="luma only"),
+                I("seed", 0, 0, 9999, label="seed")),
+               doc="Fine detail jitters and flickers between frames while flat areas stay stable."),
+    FilterSpec("mpeg2", "MPEG-2 Compression", "Temporal", "call", "mpeg2_compress",
+               (I("qscale", 8, 1, 31, label="quantizer (1 best, 31 worst)"),
+                I("gop", 12, 1, 60, label="GOP length"),
+                I("bframes", 2, 0, 4, label="B-frames"),
+                C("motion_est", "epzs", ("epzs", "xone", "zero"), label="motion search")),
+               doc="Real MPEG-2 encode/decode: blocking, mosquito noise, GOP pulsing, "
+                   "motion-compensation errors (motion search 'zero' exaggerates them)."),
+]
+
+VIDEO_FILTER_SPECS: List[FilterSpec] = list(FILTER_SPECS) + TEMPORAL_SPECS
+VIDEO_SPECS_BY_KEY: Dict[str, FilterSpec] = {s.key: s for s in VIDEO_FILTER_SPECS}
+VIDEO_GROUPS: List[str] = list(dict.fromkeys(s.group for s in VIDEO_FILTER_SPECS))
+
+
+def video_specs_in_group(group: str) -> List[FilterSpec]:
+    return [s for s in VIDEO_FILTER_SPECS if s.group == group]
+
+
+# --------------------------------------------------------------------------- export to training presets
+# spec key -> (step op, {lab param: step key}); params not listed are passed through by name.
+EXPORT_OPS: Dict[str, Tuple[str, Dict[str, str]]] = {
+    "gaussian_blur": ("gaussian_blur", {}),
+    "box_blur": ("box_blur", {}),
+    "unsharp_mask": ("unsharp_mask", {}),
+    "median": ("median", {}),
+    "vertical_smear": ("vertical_smear", {}),
+    "horizontal_smear": ("horizontal_smear", {}),
+    "chroma": ("chroma", {}),
+    "chroma_overshoot": ("chroma_overshoot", {}),
+    "chromatic_aberration": ("chromatic_aberration", {}),
+    "echo": ("echo", {}),
+    "lighten_bloom": ("lighten_bloom", {}),
+    "emboss": ("emboss", {}),
+    "halo": ("directional_halo", {}),
+    "jpeg": ("jpeg", {}),
+    "resize": ("resize", {}),                  # width/height -> size, see export_step
+    "resize_for_degrade": ("resize", {}),
+    "micro_shimmer": ("micro_shimmer", {}),
+    "mpeg2": ("mpeg2", {}),
+}
+#: Never exported as fixed values: training draws a fresh one per clip.
+NOT_EXPORTED = {"seed"}
+
+
+def export_step(spec: FilterSpec, params: Dict[str, object]) -> dict:
+    """One lab filter -> one training step with fixed values (edit ranges later)."""
+    op, renames = EXPORT_OPS[spec.key]
+    step = {"op": op}
+    if spec.key == "resize":
+        # A list means "choose one" in presets, so an exact size is a one-option choice.
+        step["size"] = [(int(params["width"]), int(params["height"]))]
+        step["resample"] = [params["resample"]]
+    else:
+        for p in spec.params:
+            if p.name in NOT_EXPORTED:
+                continue
+            value = params[p.name]
+            key = renames.get(p.name, p.name)
+            if p.kind == "choice":
+                step[key] = [value]
+            else:
+                step[key] = (value, value)
+    step["probability"] = 1.0
+    return step

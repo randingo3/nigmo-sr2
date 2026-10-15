@@ -18,19 +18,41 @@ A chain is *linear* when every active block is a filter feeding the next one.
 Linear chains are written in one canonical layout (``img = src_img``, one
 ``img = f(img, ...)`` per filter, ``out_img = img``), so they can be freely
 reordered. Non-linear scripts keep each block's own variable names and code.
+
+The variable names and the available filters come from a ``Dialect``: ``IMAGE``
+(``img``/``src_img``/``out_img``, image filters) is the default; the video lab
+uses ``clip``/``src_clip``/``out_clip`` with image + temporal filters.
 """
 import ast
 import itertools
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Union
 
-from ...sisr.degradation.filter_specs import CALL_SPECS, PIL_SPECS, SPECS_BY_KEY, FilterSpec
+from ...sisr.degradation.filter_specs import FILTER_SPECS, FilterSpec
 
 _uid = itertools.count(1)
 
 _RESAMPLE_ATTRS = {"NEAREST": "nearest", "BOX": "box", "BILINEAR": "bilinear", "HAMMING": "hamming",
                    "BICUBIC": "bicubic", "LANCZOS": "lanczos", "ANTIALIAS": "lanczos"}
 PIL_RESIZE_DEFAULT = "bicubic"
+
+
+@dataclass(frozen=True, eq=False)
+class Dialect:
+    """Variable names + filter registry of one kind of lab script."""
+    name: str
+    work: str                    # running variable ("img")
+    source: str                  # input variable ("src_img")
+    out: str                     # result variable ("out_img")
+    specs: Tuple[FilterSpec, ...]
+
+    def __post_init__(self):
+        object.__setattr__(self, "by_key", {s.key: s for s in self.specs})
+        object.__setattr__(self, "call_specs", {s.func: s for s in self.specs if s.kind == "call"})
+        object.__setattr__(self, "pil_specs", {s.func: s for s in self.specs if s.kind == "pil"})
+
+
+IMAGE = Dialect("image", "img", "src_img", "out_img", tuple(FILTER_SPECS))
 
 
 @dataclass(eq=False)
@@ -44,10 +66,11 @@ class FilterBlock:
     source: str = "img"
     inline_comment: str = ""
     uid: int = field(default_factory=lambda: next(_uid))
+    spec_obj: Optional[FilterSpec] = None
 
     @property
     def spec(self) -> FilterSpec:
-        return SPECS_BY_KEY[self.spec_key]
+        return self.spec_obj if self.spec_obj is not None else IMAGE.by_key[self.spec_key]
 
     def set_param(self, name: str, value):
         self.params[name] = value
@@ -78,6 +101,7 @@ Block = Union[FilterBlock, CodeBlock]
 class Chain:
     blocks: List[Block] = field(default_factory=list)
     trailing: List[str] = field(default_factory=list)   # comment lines after the last block
+    dialect: Dialect = IMAGE
 
     # ------------------------------------------------------------- views
     @property
@@ -87,7 +111,8 @@ class Chain:
 
     @property
     def is_linear(self) -> bool:
-        current = "src_img"
+        d = self.dialect
+        current = d.source
         finished = False
         for b in self.blocks:
             if not b.enabled:
@@ -96,7 +121,7 @@ class Chain:
                 if b.role == "source":
                     if finished:
                         return False
-                    current = "img"
+                    current = d.work
                     continue
                 if b.role == "out":
                     finished = True
@@ -104,10 +129,10 @@ class Chain:
                 return False
             if finished or b.source != current:
                 return False
-            if b.target == "out_img":
+            if b.target == d.out:
                 finished = True
-            elif b.target == "img":
-                current = "img"
+            elif b.target == d.work:
+                current = d.work
             else:
                 return False
         return True
@@ -122,14 +147,15 @@ class Chain:
         ``out_img = some_filter(img)`` can still get filters appended)."""
         if not self.is_linear:
             return self
+        d = self.dialect
         for b in self.blocks:
             if isinstance(b, FilterBlock):
-                b.target = b.source = "img"
+                b.target = b.source = d.work
         roles = [b.role for b in self.blocks if isinstance(b, CodeBlock) and b.enabled]
         if "source" not in roles:
-            self.blocks.insert(0, CodeBlock("img = src_img", role="source"))
+            self.blocks.insert(0, CodeBlock(f"{d.work} = {d.source}", role="source"))
         if "out" not in roles:
-            self.blocks.append(CodeBlock("out_img = img", role="out"))
+            self.blocks.append(CodeBlock(f"{d.out} = {d.work}", role="out"))
         return self
 
     # ------------------------------------------------------------- edits (indices refer to .visible)
@@ -137,10 +163,11 @@ class Chain:
         return self.blocks.index(self.visible[visible_index])
 
     def add_filter(self, spec_key: str, overrides: Optional[Dict[str, object]] = None) -> FilterBlock:
-        spec = SPECS_BY_KEY[spec_key]
+        spec = self.dialect.by_key[spec_key]
         params = spec.defaults()
         params.update(overrides or {})
-        block = FilterBlock(spec_key, params, [p.name for p in spec.params])
+        w = self.dialect.work
+        block = FilterBlock(spec_key, params, [p.name for p in spec.params], target=w, source=w, spec_obj=spec)
         # insert before a trailing "out" line if the script has one
         pos = len(self.blocks)
         for i in range(len(self.blocks) - 1, -1, -1):
@@ -158,8 +185,9 @@ class Chain:
         i = self._abs(visible_index)
         src = self.blocks[i]
         if isinstance(src, FilterBlock):
+            w = self.dialect.work
             copy = FilterBlock(src.spec_key, dict(src.params), list(src.present), src.enabled,
-                               list(src.label), "img", "img", src.inline_comment)
+                               list(src.label), w, w, src.inline_comment, spec_obj=src.spec)
         else:
             copy = CodeBlock(src.code, src.enabled, list(src.label))
         self.blocks.insert(i + 1, copy)
@@ -212,17 +240,17 @@ def _bind(spec: FilterSpec, args, keywords) -> Tuple[Dict[str, object], List[str
     return params, present
 
 
-def _classify_call(value) -> Optional[Tuple[FilterSpec, Dict[str, object], List[str], str]]:
+def _classify_call(value, d: Dialect) -> Optional[Tuple[FilterSpec, Dict[str, object], List[str], str]]:
     """Recognise a filter call. Returns (spec, params, present, source_var) or None."""
     if not isinstance(value, ast.Call):
         return None
     func = value.func
     try:
         # degrade_chroma(img, ...)
-        if isinstance(func, ast.Name) and func.id in CALL_SPECS:
+        if isinstance(func, ast.Name) and func.id in d.call_specs:
             if not value.args or not isinstance(value.args[0], ast.Name) or any(k.arg is None for k in value.keywords):
                 return None
-            spec = CALL_SPECS[func.id]
+            spec = d.call_specs[func.id]
             params, present = _bind(spec, value.args[1:], value.keywords)
             return spec, params, present, value.args[0].id
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
@@ -232,14 +260,14 @@ def _classify_call(value) -> Optional[Tuple[FilterSpec, Dict[str, object], List[
                 inner = value.args[0]
                 if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
                         and isinstance(inner.func.value, ast.Name) and inner.func.value.id == "ImageFilter"
-                        and inner.func.attr in PIL_SPECS):
-                    spec = PIL_SPECS[inner.func.attr]
+                        and inner.func.attr in d.pil_specs):
+                    spec = d.pil_specs[inner.func.attr]
                     params, present = _bind(spec, inner.args, inner.keywords)
                     return spec, params, present, src
                 return None
             # img.resize((w, h), Image.BILINEAR)
-            if func.attr == "resize":
-                spec = SPECS_BY_KEY["resize"]
+            if func.attr == "resize" and "resize" in d.by_key:
+                spec = d.by_key["resize"]
                 args, kws = list(value.args), {k.arg: k.value for k in value.keywords}
                 if any(k is None for k in kws) or set(kws) - {"size", "resample"}:
                     return None
@@ -261,19 +289,19 @@ def _classify_call(value) -> Optional[Tuple[FilterSpec, Dict[str, object], List[
     return None
 
 
-def _classify_statement(stmt) -> Optional[Block]:
+def _classify_statement(stmt, d: Dialect) -> Optional[Block]:
     """FilterBlock / structural CodeBlock for recognised statements, else None."""
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
         target = stmt.targets[0].id
-        if target == "img" and isinstance(stmt.value, ast.Name) and stmt.value.id == "src_img":
-            return CodeBlock("img = src_img", role="source")
-        if target == "out_img" and isinstance(stmt.value, ast.Name) and stmt.value.id == "img":
-            return CodeBlock("out_img = img", role="out")
-        if target in ("img", "out_img"):
-            hit = _classify_call(stmt.value)
+        if target == d.work and isinstance(stmt.value, ast.Name) and stmt.value.id == d.source:
+            return CodeBlock(f"{d.work} = {d.source}", role="source")
+        if target == d.out and isinstance(stmt.value, ast.Name) and stmt.value.id == d.work:
+            return CodeBlock(f"{d.out} = {d.work}", role="out")
+        if target in (d.work, d.out):
+            hit = _classify_call(stmt.value, d)
             if hit:
                 spec, params, present, src = hit
-                return FilterBlock(spec.key, params, present, target=target, source=src)
+                return FilterBlock(spec.key, params, present, target=target, source=src, spec_obj=spec)
     return None
 
 
@@ -293,7 +321,7 @@ def _commented_code(text: str) -> Optional[ast.stmt]:
     return None
 
 
-def parse_script(script: str) -> Chain:
+def parse_script(script: str, dialect: Dialect = IMAGE) -> Chain:
     """Script -> Chain. Raises SyntaxError for scripts that don't parse."""
     tree = ast.parse(script)
     lines = script.splitlines()
@@ -302,7 +330,7 @@ def parse_script(script: str) -> Chain:
         start = min([stmt.lineno] + [d.lineno for d in getattr(stmt, "decorator_list", [])])
         starts[start] = (stmt, stmt.end_lineno)
 
-    chain = Chain()
+    chain = Chain(dialect=dialect)
     pending: List[str] = []
     i = 1
     while i <= len(lines):
@@ -313,7 +341,7 @@ def parse_script(script: str) -> Chain:
             tail = lines[end - 1].encode("utf-8")[stmt.end_col_offset:].decode("utf-8", "replace").strip()
             if tail.startswith("#"):
                 inline = tail[1:]
-            block = _classify_statement(stmt)
+            block = _classify_statement(stmt, dialect)
             if isinstance(block, FilterBlock):
                 block.inline_comment = inline
             elif block is None:
@@ -328,7 +356,7 @@ def parse_script(script: str) -> Chain:
             body = stripped[1:]
             stmt = _commented_code(body)
             if stmt is not None:
-                block = _classify_statement(stmt) or CodeBlock(body.strip())
+                block = _classify_statement(stmt, dialect) or CodeBlock(body.strip())
                 block.enabled = False
                 block.label = pending
                 pending = []
@@ -373,10 +401,11 @@ def _emit(out: List[str], block: Block, code: str):
 
 def to_script(chain: Chain) -> str:
     """Chain -> script. Linear chains get the canonical layout."""
+    d = chain.dialect
     linear = chain.is_linear
     if linear:
         role_label = {b.role: b.label for b in chain.blocks if isinstance(b, CodeBlock) and b.role and b.enabled}
-        groups: List[List[str]] = [[f"#{line}" for line in role_label.get("source", [])] + ["img = src_img"]]
+        groups: List[List[str]] = [[f"#{line}" for line in role_label.get("source", [])] + [f"{d.work} = {d.source}"]]
         for b in chain.blocks:
             g: List[str] = []
             if isinstance(b, CodeBlock):
@@ -384,12 +413,12 @@ def to_script(chain: Chain) -> str:
                     continue
                 _emit(g, b, b.code)
             else:
-                code = f"img = {call_text(b, 'img')}"
+                code = f"{d.work} = {call_text(b, d.work)}"
                 if b.inline_comment:
                     code += f"  #{b.inline_comment}"
                 _emit(g, b, code)
             groups.append(g)
-        groups.append([f"#{line}" for line in role_label.get("out", [])] + ["out_img = img"])
+        groups.append([f"#{line}" for line in role_label.get("out", [])] + [f"{d.out} = {d.work}"])
     else:
         groups = []
         for b in chain.blocks:
@@ -407,5 +436,5 @@ def to_script(chain: Chain) -> str:
     return "\n\n".join("\n".join(g) for g in groups if g) + "\n"
 
 
-def normalize(script: str) -> str:
-    return to_script(parse_script(script))
+def normalize(script: str, dialect: Dialect = IMAGE) -> str:
+    return to_script(parse_script(script, dialect))
