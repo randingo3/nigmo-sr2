@@ -1,4 +1,4 @@
-"""Shared image-degradation filters used by training and Image Script Lab.
+"""Shared image-degradation filters used by training and the degradation lab app.
 
 Keep the pixel operations here so the preview app and the SISR degradation
 pipeline always execute the same implementation.

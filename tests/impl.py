@@ -134,41 +134,46 @@ def fidelity():
 
 # ----------------------------------------------------------------- degradation
 def degrade_from_hr(img, size, seed):
-    return _m("degradation_modules.sisr_random_degrade").degrade_from_hr(img, size, seed=seed)
+    from nigmo_sr.sisr.degradation import degrade_from_hr as f
+    return f(img, size, seed=seed)
 
 
 def training_presets():
-    return _m("degradation_modules.degrade_presets").PRESETS
+    from nigmo_sr.sisr.degradation import load_training_presets
+    return load_training_presets()
 
 
 def degrade_with_preset(img, size, preset, seed):
-    seed_ctx = _m("degradation_modules.sisr_random_degrade")._seed_context
-    pipe = _m("degradation_modules.random_degrade_wpresets")
-    with seed_ctx(seed):
-        return pipe.degrade_for_sisr(img, size, preset_name=preset)
+    from nigmo_sr.sisr.degradation import degrade_for_sisr, seed_context
+    with seed_context(seed):
+        return degrade_for_sisr(img, size, preset_name=preset)
 
 
 def apply_step(img, step, out_size=None):
+    from nigmo_sr.sisr.degradation import apply_step as f
     log = {}
-    out = _m("degradation_modules.random_degrade_wpresets").apply_step(img, step, log, out_size)
-    return out, log
+    return f(img, step, log, out_size), log
 
 
 def filters():
-    return _m("degradation_modules.degrade_filters")
+    from nigmo_sr.sisr.degradation import filters as f
+    return f
 
 
 def lab_scripts():
-    lab = _m("image_script_lab")
-    return {**lab.BUILTIN_PRESETS, **_m("all_presets").APP_PRESETS}
+    from nigmo_sr.apps.degrade_lab.preset_store import BUILTIN_PRESETS
+    from nigmo_sr.sisr.degradation.presets import load_lab_scripts
+    return {**BUILTIN_PRESETS, **load_lab_scripts()}
 
 
 def script_to_degrade_steps(script):
-    return _m("image_script_lab").script_to_degrade_steps(script)
+    from nigmo_sr.apps.degrade_lab.script_compiler import script_to_degrade_steps as f
+    return f(script)
 
 
 def format_degrade_preset_entry(name, desc, steps):
-    return _m("image_script_lab").format_degrade_preset_entry(name, desc, steps)
+    from nigmo_sr.apps.degrade_lab.script_compiler import format_degrade_preset_entry as f
+    return f(name, desc, steps)
 
 
 # ----------------------------------------------------------------- datasets

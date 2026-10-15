@@ -1,35 +1,24 @@
-
 """
-sisr_random_degrade.py
+Public entry point of the degradation pipeline for SISR training.
 
-Adapter around the standalone random_degrade.py pipeline for use as *LR-only*
-augmentation in SISR training.
-
-Design goals:
-- no disk IO, no logging
-- keep the original pipeline structure:
-    pre-ops  -> downscale to target LR size -> post-ops
-- optional deterministic seeding per-sample (useful for validation reproducibility)
-
-This module intentionally depends on random_degrade.py (your standalone script),
-but only uses its in-memory degradation function.
+``degrade_from_hr`` turns an HR image into a synthetic LR image of a given size
+by running a random preset from ``presets/training.py`` (in memory, no IO).
+An optional seed makes it deterministic (used for reproducible validation).
 """
 from __future__ import annotations
 
+import random as _py_random
 from contextlib import contextmanager
 from typing import Optional, Tuple, Union
 
 import numpy as np
 from PIL import Image
 
-# Import the in-memory pipeline (already preserves pre-ops -> resize -> post-ops)
-from .random_degrade_wpresets import degrade_for_sisr  # type: ignore
-
-import random as _py_random
+from .pipeline import degrade_for_sisr
 
 
 @contextmanager
-def _seed_context(seed: Optional[int]):
+def seed_context(seed: Optional[int]):
     """
     Temporarily seed Python's random and NumPy's RNG, restoring their states after.
     This makes degradation deterministic *without* permanently affecting global RNG.
@@ -59,7 +48,7 @@ def degrade_from_hr(
     seed: Optional[int] = None,
 ) -> Image.Image:
     """
-    Generate a degraded LR image from an HR image using the pipeline in random_degrade.py.
+    Generate a degraded LR image from an HR image with a random training preset.
 
     Args:
         hr_img: PIL.Image (RGB preferred) or HxWxC uint8 NumPy array.
@@ -76,7 +65,7 @@ def degrade_from_hr(
     else:
         hr_img = hr_img.convert("RGB")
 
-    with _seed_context(seed):
+    with seed_context(seed):
         lr = degrade_for_sisr(hr_img, out_size)
 
     # Ensure expected mode/size
@@ -84,3 +73,6 @@ def degrade_from_hr(
     if lr.size != (int(out_size[0]), int(out_size[1])):
         lr = lr.resize((int(out_size[0]), int(out_size[1])), Image.LANCZOS)
     return lr
+
+
+_seed_context = seed_context  # old private name

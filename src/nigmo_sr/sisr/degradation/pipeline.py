@@ -1,34 +1,38 @@
-import csv
-import io
-import random
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+"""Preset-driven random degradation engine.
 
-import numpy as np
+A preset (see ``presets/training.py``) is a list of steps. Each step names an
+``op`` and its parameters; a parameter given as a ``(lo, hi)`` tuple is sampled
+uniformly (ints -> randint), a list is a random choice, and ``probability``
+controls whether the step runs at all.
+
+Adding an op = one filter in ``filters.py`` + one handler in ``STEP_HANDLERS``.
+"""
+import random
+from typing import Any, Callable, Dict, Optional, Tuple
+
 from PIL import Image, ImageFilter
 
-from .degrade_presets import PRESETS
+from .filters import (
+    RESAMPLE_MAP,
+    apply_chroma_overshoot,
+    apply_chromatic_aberration,
+    apply_echo_effect,
+    apply_lighten_bloom,
+    degrade_chroma,
+    directional_emboss,
+    directional_halo,
+    horizontal_smear,
+    jpeg_roundtrip,
+    maybe_vertical_smear,
+)
+from .presets.training import PRESETS
 
-INPUT_PATH = "min_000001.png"
-OUTPUT_PATTERN = "output_{:02d}.jpg"
-NUM_VARIATIONS = 25
-LOG_PATH = "degrade_log.csv"
 DEFAULT_SCALE_FACTOR = 2
 
 
 # ---------------------------------------------------------
-# Sampling / utilities
+# Sampling
 # ---------------------------------------------------------
-
-RESAMPLE_MAP = {
-    "nearest": Image.Resampling.NEAREST,
-    "box": Image.Resampling.BOX,
-    "bilinear": Image.Resampling.BILINEAR,
-    "hamming": Image.Resampling.HAMMING,
-    "bicubic": Image.Resampling.BICUBIC,
-    "lanczos": Image.Resampling.LANCZOS,
-}
-
 
 def _sample_value(value: Any) -> Any:
     if isinstance(value, list):
@@ -53,131 +57,145 @@ def _should_apply(step: Dict[str, Any]) -> bool:
 
 
 # ---------------------------------------------------------
-# Shared filters
+# Step handlers: (img, step, log, ctx) -> img
 # ---------------------------------------------------------
 
-from .degrade_filters import (
-    RESAMPLE_MAP,
-    apply_chroma_overshoot,
-    apply_chromatic_aberration,
-    apply_echo_effect,
-    apply_lighten_bloom,
-    degrade_chroma,
-    directional_emboss,
-    directional_halo,
-    horizontal_smear,
-    jpeg_roundtrip,
-    maybe_vertical_smear,
-    vertical_smear,
-)
+def _op(log: Dict[str, Any], text: str):
+    log.setdefault("ops", []).append(text)
 
 
-# ---------------------------------------------------------
-# Preset engine
-# ---------------------------------------------------------
+def _gaussian_blur(img, s, log, ctx):
+    _op(log, f"gaussian_blur({s['radius']})")
+    return img.filter(ImageFilter.GaussianBlur(float(s["radius"])))
 
 
-def _resize_with_step(img: Image.Image, step: Dict[str, Any], out_size: Optional[Tuple[int, int]]) -> Tuple[Image.Image, Tuple[int, int], str]:
+def _unsharp_mask(img, s, log, ctx):
+    _op(log, f"unsharp_mask({s['radius']},{s['percent']},{s['threshold']})")
+    return img.filter(ImageFilter.UnsharpMask(radius=float(s["radius"]), percent=int(round(s["percent"])),
+                                              threshold=int(round(s["threshold"]))))
+
+
+def _lighten_bloom(img, s, log, ctx):
+    _op(log, f"lighten_bloom({s['blur_radius']},{s['strength']})")
+    return apply_lighten_bloom(img, s["blur_radius"], s["strength"])
+
+
+def _echo(img, s, log, ctx):
+    _op(log, "echo")
+    return apply_echo_effect(img, s["echo_radius"], s["echo_opacity"], s["darken_opacity"])
+
+
+def _emboss(img, s, log, ctx):
+    _op(log, f"emboss({s['direction']},{s['strength']})")
+    return directional_emboss(img, direction=s["direction"], strength=s["strength"])
+
+
+def _directional_halo(img, s, log, ctx):
+    _op(log, f"directional_halo({s['direction']})")
+    return directional_halo(
+        img,
+        direction=s.get("direction", "left"),
+        blur_radius=s.get("blur_radius", 1.8),
+        shift=s.get("shift", 2.0),
+        strength=s.get("strength", 0.5),
+        clip_value=s.get("clip_value", 24.0),
+        darken=s.get("darken", 1.0),
+        brighten=s.get("brighten", 1.0),
+    )
+
+
+def _resize_target(img: Image.Image, step: Dict[str, Any], out_size, default_scale: int) -> Tuple[int, int]:
     if out_size is not None:
-        target = (int(out_size[0]), int(out_size[1]))
-    elif "size" in step:
-        target = tuple(step["size"])
-    else:
-        scale_factor = int(step.get("scale_factor", DEFAULT_SCALE_FACTOR))
-        target = (max(1, int(round(img.size[0] / scale_factor))), max(1, int(round(img.size[1] / scale_factor))))
-
-    resample_name = str(step.get("resample", "lanczos")).lower()
-    resample = RESAMPLE_MAP[resample_name]
-    return img.resize(target, resample), target, resample_name
+        return (int(out_size[0]), int(out_size[1]))
+    if "size" in step:
+        return tuple(step["size"])
+    scale_factor = int(step.get("scale_factor", default_scale))
+    return (max(1, int(round(img.size[0] / scale_factor))), max(1, int(round(img.size[1] / scale_factor))))
 
 
-
-def apply_step(img: Image.Image, step: Dict[str, Any], log: Dict[str, Any], out_size: Optional[Tuple[int, int]] = None) -> Image.Image:
-    op = step["op"]
-
-    if op == "gaussian_blur":
-        log.setdefault("ops", []).append(f"gaussian_blur({step['radius']})")
-        return img.filter(ImageFilter.GaussianBlur(float(step["radius"])))
-
-    if op == "unsharp_mask":
-        log.setdefault("ops", []).append(f"unsharp_mask({step['radius']},{step['percent']},{step['threshold']})")
-        return img.filter(ImageFilter.UnsharpMask(radius=float(step["radius"]), percent=int(round(step["percent"])), threshold=int(round(step["threshold"]))))
-
-    if op == "lighten_bloom":
-        log.setdefault("ops", []).append(f"lighten_bloom({step['blur_radius']},{step['strength']})")
-        return apply_lighten_bloom(img, step["blur_radius"], step["strength"])
-
-    if op == "echo":
-        log.setdefault("ops", []).append("echo")
-        return apply_echo_effect(img, step["echo_radius"], step["echo_opacity"], step["darken_opacity"])
-
-    if op == "emboss":
-        log.setdefault("ops", []).append(f"emboss({step['direction']},{step['strength']})")
-        return directional_emboss(img, direction=step["direction"], strength=step["strength"])
-
-    if op == "directional_halo":
-        log.setdefault("ops", []).append(f"directional_halo({step['direction']})")
-        return directional_halo(
-            img,
-            direction=step.get("direction", "left"),
-            blur_radius=step.get("blur_radius", 1.8),
-            shift=step.get("shift", 2.0),
-            strength=step.get("strength", 0.5),
-            clip_value=step.get("clip_value", 24.0),
-            darken=step.get("darken", 1.0),
-            brighten=step.get("brighten", 1.0),
-        )
-
-    if op == "resize":
-        out, target, resample_name = _resize_with_step(img, step, out_size)
-        log["downscale_width"], log["downscale_height"] = target
-        log["resize_resample"] = resample_name
-        log.setdefault("ops", []).append(f"resize({target[0]}x{target[1]},{resample_name})")
-        return out
-
-    if op == "chroma":
-        log.setdefault("ops", []).append(f"chroma({step['axis']},{step['shift']})")
-        return degrade_chroma(img, step["blur_radius"], step["axis"], step["shift"])
-
-    if op == "chroma_overshoot":
-        log.setdefault("ops", []).append(
-            f"chroma_overshoot({step['edge_threshold']},{step['edge_radius']},{step['saturation_boost']})"
-        )
-        return apply_chroma_overshoot(
-            img,
-            edge_threshold=step.get("edge_threshold", 24),
-            edge_radius=step.get("edge_radius", 2.0),
-            saturation_boost=step.get("saturation_boost", 1.8),
-        )
-
-    if op == "chromatic_aberration":
-        log.setdefault("ops", []).append(f"chromatic_aberration({step['channel']},{step['axis']},{step['strength']})")
-        return apply_chromatic_aberration(
-            img,
-            channel=step.get("channel", "r"),
-            axis=step.get("axis", "x"),
-            strength=step.get("strength", 1.0),
-            compensation_ratio=step.get("compensation_ratio", 1.0 / 3.0),
-        )
-
-    if op == "vertical_smear":
-        log.setdefault("ops", []).append(f"vertical_smear({step['radius']})")
-        return maybe_vertical_smear(img, step.get("radius", 1))
-    
-    if op == "horizontal_smear":
-        log.setdefault("ops", []).append(f"horizontal_smear({step['radius']})")
-        return horizontal_smear(img, step.get("radius", 1))
-
-    if op == "jpeg":
-        log["jpeg_quality"] = int(round(step["quality"]))
-        log.setdefault("ops", []).append(f"jpeg({log['jpeg_quality']})")
-        return jpeg_roundtrip(img, step["quality"])
-
-    raise ValueError(f"Unknown preset op: {op}")
+def _resize(img, s, log, ctx):
+    target = _resize_target(img, s, ctx["out_size"], ctx["scale_factor"])
+    resample_name = str(s.get("resample", "lanczos")).lower()
+    log["downscale_width"], log["downscale_height"] = target
+    log["resize_resample"] = resample_name
+    _op(log, f"resize({target[0]}x{target[1]},{resample_name})")
+    return img.resize(target, RESAMPLE_MAP[resample_name])
 
 
+def _chroma(img, s, log, ctx):
+    _op(log, f"chroma({s['axis']},{s['shift']})")
+    return degrade_chroma(img, s["blur_radius"], s["axis"], s["shift"])
 
-def _choose_preset(preset_name: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+
+def _chroma_overshoot(img, s, log, ctx):
+    _op(log, f"chroma_overshoot({s['edge_threshold']},{s['edge_radius']},{s['saturation_boost']})")
+    return apply_chroma_overshoot(
+        img,
+        edge_threshold=s.get("edge_threshold", 24),
+        edge_radius=s.get("edge_radius", 2.0),
+        saturation_boost=s.get("saturation_boost", 1.8),
+    )
+
+
+def _chromatic_aberration(img, s, log, ctx):
+    _op(log, f"chromatic_aberration({s['channel']},{s['axis']},{s['strength']})")
+    return apply_chromatic_aberration(
+        img,
+        channel=s.get("channel", "r"),
+        axis=s.get("axis", "x"),
+        strength=s.get("strength", 1.0),
+        compensation_ratio=s.get("compensation_ratio", 1.0 / 3.0),
+    )
+
+
+def _vertical_smear(img, s, log, ctx):
+    _op(log, f"vertical_smear({s['radius']})")
+    return maybe_vertical_smear(img, s.get("radius", 1))
+
+
+def _horizontal_smear(img, s, log, ctx):
+    _op(log, f"horizontal_smear({s['radius']})")
+    return horizontal_smear(img, s.get("radius", 1))
+
+
+def _jpeg(img, s, log, ctx):
+    log["jpeg_quality"] = int(round(s["quality"]))
+    _op(log, f"jpeg({log['jpeg_quality']})")
+    return jpeg_roundtrip(img, s["quality"])
+
+
+STEP_HANDLERS: Dict[str, Callable] = {
+    "gaussian_blur": _gaussian_blur,
+    "unsharp_mask": _unsharp_mask,
+    "lighten_bloom": _lighten_bloom,
+    "echo": _echo,
+    "emboss": _emboss,
+    "directional_halo": _directional_halo,
+    "resize": _resize,
+    "chroma": _chroma,
+    "chroma_overshoot": _chroma_overshoot,
+    "chromatic_aberration": _chromatic_aberration,
+    "vertical_smear": _vertical_smear,
+    "horizontal_smear": _horizontal_smear,
+    "jpeg": _jpeg,
+}
+
+
+def apply_step(img: Image.Image, step: Dict[str, Any], log: Dict[str, Any],
+               out_size: Optional[Tuple[int, int]] = None,
+               scale_factor: int = DEFAULT_SCALE_FACTOR) -> Image.Image:
+    """Apply one already-sampled step. ``out_size`` only affects ``resize``."""
+    handler = STEP_HANDLERS.get(step["op"])
+    if handler is None:
+        raise ValueError(f"Unknown preset op: {step['op']}")
+    return handler(img, step, log, {"out_size": out_size, "scale_factor": scale_factor})
+
+
+# ---------------------------------------------------------
+# Preset runner
+# ---------------------------------------------------------
+
+def choose_preset(preset_name: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     if preset_name is None:
         preset_name = random.choice(list(PRESETS.keys()))
     if preset_name not in PRESETS:
@@ -185,10 +203,16 @@ def _choose_preset(preset_name: Optional[str] = None) -> Tuple[str, Dict[str, An
     return preset_name, PRESETS[preset_name]
 
 
+def run_preset(img: Image.Image, preset_name: Optional[str] = None,
+               out_size: Optional[Tuple[int, int]] = None,
+               scale_factor: int = DEFAULT_SCALE_FACTOR):
+    """Run a (random or named) preset. Returns ``(rgb_image, log_dict)``.
 
-def _run_preset(img: Image.Image, preset_name: Optional[str] = None, out_size: Optional[Tuple[int, int]] = None):
+    With ``out_size`` the result is exactly that size; otherwise a preset without
+    a resize step is downscaled by ``scale_factor``.
+    """
     log: Dict[str, Any] = {}
-    chosen_name, preset = _choose_preset(preset_name)
+    chosen_name, preset = choose_preset(preset_name)
     log["preset"] = chosen_name
 
     resize_seen = False
@@ -196,15 +220,14 @@ def _run_preset(img: Image.Image, preset_name: Optional[str] = None, out_size: O
         if not _should_apply(raw_step):
             continue
         step = _sample_step(raw_step)
-        img = apply_step(img, step, log, out_size if step["op"] == "resize" else None)
-        if step["op"] == "resize":
-            resize_seen = True
+        is_resize = step["op"] == "resize"
+        img = apply_step(img, step, log, out_size if is_resize else None, scale_factor)
+        resize_seen = resize_seen or is_resize
 
     if out_size is not None and (img.size != tuple(out_size)):
         img = img.resize(tuple(out_size), Image.Resampling.LANCZOS)
         log["forced_final_resize"] = f"{out_size[0]}x{out_size[1]}"
     elif not resize_seen and out_size is None:
-        scale_factor = DEFAULT_SCALE_FACTOR
         target = (max(1, img.size[0] // scale_factor), max(1, img.size[1] // scale_factor))
         img = img.resize(target, Image.Resampling.LANCZOS)
         log["forced_final_resize"] = f"{target[0]}x{target[1]}"
@@ -213,68 +236,11 @@ def _run_preset(img: Image.Image, preset_name: Optional[str] = None, out_size: O
     return img.convert("RGB"), log
 
 
-# ---------------------------------------------------------
-# Public API
-# ---------------------------------------------------------
-
-
-def process_once(base_img: Image.Image, out_filename: str, preset_name: Optional[str] = None, scale_factor: Optional[int] = None):
-    img = base_img.convert("RGB")
-    global DEFAULT_SCALE_FACTOR
-    old_scale = DEFAULT_SCALE_FACTOR
-    if scale_factor is not None:
-        DEFAULT_SCALE_FACTOR = int(scale_factor)
-    try:
-        img, params = _run_preset(img, preset_name=preset_name, out_size=None)
-    finally:
-        DEFAULT_SCALE_FACTOR = old_scale
-    params["output_file"] = out_filename
-    return img, params
-
-
-
 def degrade_for_sisr(base_img: Image.Image, out_size: Tuple[int, int], preset_name: Optional[str] = None):
-    img = base_img.convert("RGB")
-    img, _ = _run_preset(img, preset_name=preset_name, out_size=out_size)
+    img, _ = run_preset(base_img.convert("RGB"), preset_name=preset_name, out_size=out_size)
     return img
 
 
-
-def main():
-    base_img = Image.open(INPUT_PATH).convert("RGB")
-    all_param_dicts = []
-
-    for i in range(NUM_VARIATIONS):
-        out_filename = OUTPUT_PATTERN.format(i)
-        img, params = process_once(base_img, out_filename)
-        img.save(out_filename, format="JPEG", quality=95)
-        print("Saved", out_filename)
-        all_param_dicts.append(params)
-
-    all_keys = set()
-    for d in all_param_dicts:
-        all_keys.update(d.keys())
-    preferred_order = [
-        "output_file",
-        "preset",
-        "downscale_width",
-        "downscale_height",
-        "resize_resample",
-        "jpeg_quality",
-        "op_order",
-    ]
-    for k in preferred_order:
-        all_keys.discard(k)
-    header = preferred_order + sorted(all_keys)
-
-    with open(LOG_PATH, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=header)
-        writer.writeheader()
-        for d in all_param_dicts:
-            writer.writerow(d)
-
-    print(f"Logged parameters for {len(all_param_dicts)} images to {LOG_PATH}")
-
-
-if __name__ == "__main__":
-    main()
+# Old private names, kept for anything that imported them.
+_choose_preset = choose_preset
+_run_preset = run_preset
