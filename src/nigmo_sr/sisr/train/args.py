@@ -85,4 +85,6 @@ def add_val_args(ap, *, val_every=1000, val_max_save=4, log_every=100):
     g.add_argument("--log_every", type=int, default=log_every, help="print/log every N steps")
     g.add_argument("--lpips", action="store_true")
     g.add_argument("--lpips_net", type=str, default="vgg", choices=["vgg", "alex", "squeeze"])
+    # Old trainers accepted this but always overwrote it; kept so old command lines still parse.
+    g.add_argument("--val_save_dir", type=str, default=None, help=argparse.SUPPRESS)
     return g

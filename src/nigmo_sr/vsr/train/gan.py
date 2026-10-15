@@ -1,0 +1,381 @@
+"""VSR GAN training: VSRNet (offset_attn / stack_only), PropVSR, and PropVSR with
+the causal post-trunk refiner (truncated-BPTT unrolls + temporal discriminator).
+
+    nigmo-train-vsr gan --config configs/vsr/vsrnet_offset_attn_gan.yaml --exp_name X --dataset Y
+"""
+import os
+import time
+
+import torch
+from torch.utils.data import DataLoader
+
+from ...common.checkpoint import save_ckpt, save_generator
+from ...common.config import parse_with_config
+from ...common.experiment import start_experiment
+from ...common.paths import dataset_dirs
+from ...common.runtime import grad_scaler, train_autocast
+from ...common.train_utils import ramp, set_requires_grad
+from ...discriminators import PatchDiscriminator
+from ...losses import CompositeLoss, GTTemporalHighFreqDeltaLoss, TemporalWarpConsistencyLoss
+from ...losses import d_hinge, feature_matching, g_hinge
+from ..archs import PropVSRNet, VSRNet
+from ..data import PairedVSRSeqDataset, ValVSRSequenceLoader
+from ..distill.remap import smart_depth_remap_pretrained
+from .args import build_gan_parser, validate_gan_args
+from .init_weights import load_pretrained_discriminators, load_pretrained_G_flex
+from .temporal import _apply_generator_freeze_policy, _temporal_disc_batch, _training_sequences
+from .validate import validate
+
+
+def main(argv=None):
+    ap = build_gan_parser()
+    args = parse_with_config(ap, argv)
+    validate_gan_args(ap, args)
+
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    scaler_G = grad_scaler(args.amp)
+    scaler_D = grad_scaler(args.amp)
+
+    dirs = dataset_dirs(args.host, args.data_root, args.dataset, args.colab_root)
+    train_hr_root, train_lr_root, val_hr_root, val_lr_root = dirs.hr, dirs.lr, dirs.val_hr, dirs.val_lr
+
+    train_ds = PairedVSRSeqDataset(
+        train_lr_root,
+        train_hr_root,
+        scale=args.scale,
+        hr_crop=args.hr_crop,
+        T=args.T,
+        color_aug=args.color_aug,
+        output_unroll=(args.causal_unroll if args.causal_post else 1))
+    val_ds = ValVSRSequenceLoader(
+        val_lr_root,
+        val_hr_root,
+        scale=args.scale,
+        seq_len=args.seq_len)
+
+    train_dl = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+    val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
+
+    if args.temporal_mode == "propagation":
+        G = PropVSRNet(
+            scale=args.scale,
+            n_feats=args.n_feats,
+            n_resblocks=args.n_resblocks,
+            T=args.T,
+            causal_post=args.causal_post,
+            causal_post_blocks=args.causal_post_blocks,
+        ).to(device)
+        if args.causal_post:
+            print(
+                f"[arch] PropVSR + causal post-trunk refiner | "
+                f"post_blocks={args.causal_post_blocks}"
+            )
+    else:
+        lr_train_crop = args.hr_crop // args.scale
+        G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T, lr_train_crop=lr_train_crop).to(device)
+    D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+    Dt = PatchDiscriminator(in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+
+    recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc,
+                               pixel_mode='l1', freq_cutoff=args.freq_cutoff, variant="vsr").to(device)
+    temp_loss = TemporalWarpConsistencyLoss(scale=args.scale).to(device)
+    hf_temp_delta_loss = GTTemporalHighFreqDeltaLoss().to(device)
+
+    # Preserve legacy optimizer layout unless a distinct post-refiner LR is requested,
+    # which keeps old resume checkpoints loadable by default.
+    if args.causal_post and args.lr_post_mult != 1.0:
+        post_params = list(G.post_refine.parameters())
+        post_ids = {id(p) for p in post_params}
+        base_params = [p for p in G.parameters() if id(p) not in post_ids]
+        opt_G = torch.optim.AdamW([
+            {'params': base_params + list(temp_loss.parameters()), 'lr': args.lr_G},
+            {'params': post_params, 'lr': args.lr_G * args.lr_post_mult},
+        ], weight_decay=args.wd, betas=(0.9, 0.99))
+    else:
+        opt_G = torch.optim.AdamW(
+            list(G.parameters()) + list(temp_loss.parameters()),
+            lr=args.lr_G, weight_decay=args.wd, betas=(0.9, 0.99))
+    opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
+    opt_Dt = torch.optim.AdamW(Dt.parameters(), lr=args.lr_D, weight_decay=args.wd, betas=(0.9, 0.99))
+    sched_G = torch.optim.lr_scheduler.CosineAnnealingLR(opt_G, T_max=args.steps)
+    sched_D = torch.optim.lr_scheduler.CosineAnnealingLR(opt_D, T_max=args.steps)
+    sched_Dt = torch.optim.lr_scheduler.CosineAnnealingLR(opt_Dt, T_max=args.steps)
+
+    lpips_metric = None
+    if args.lpips:
+        from ...metrics.lpips import LPIPSWrapper
+        lpips_metric = LPIPSWrapper(device=device)
+
+    # Resume or Pretrain
+    start_step = 0
+    if args.resume and os.path.isfile(args.resume):
+        ckpt = torch.load(args.resume, map_location=device)
+        G.load_state_dict(ckpt['G'])
+        Dt.load_state_dict(ckpt['Dt'])
+        opt_G.load_state_dict(ckpt['opt_G'])
+        opt_Dt.load_state_dict(ckpt['opt_Dt'])
+        sched_G.load_state_dict(ckpt['sched_G'])
+        sched_Dt.load_state_dict(ckpt['sched_Dt'])
+        if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
+        if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
+        if 'D' in ckpt: D.load_state_dict(ckpt['D'])
+        if 'opt_D' in ckpt: opt_D.load_state_dict(ckpt['opt_D'])
+        if 'sched_D' in ckpt: sched_D.load_state_dict(ckpt['sched_D'])
+        start_step = int(ckpt.get('step', 0))
+        print(f'Resumed @ step {start_step}')
+        old_cfg = ckpt.get('train_config', {}) if isinstance(ckpt, dict) else {}
+        old_dt_mode = old_cfg.get('temporal_disc_mode', 'rgb')
+        if old_dt_mode != args.temporal_disc_mode:
+            print(
+                f'[warn] Dt input mode changed on resume: {old_dt_mode} -> {args.temporal_disc_mode}. '
+                'Existing Dt weights/optimizer state will load, but their input semantics changed; '
+                'for the cleanest ablation prefer starting a new experiment from --pretrained.'
+            )
+        if args.distill:
+            print('[distill-init] --resume supplied; --distill is ignored because resume restores an exact training state.')
+    else:
+        if args.pretrained:
+            distill_init_info = None
+            if args.distill:
+                distill_init_info = smart_depth_remap_pretrained(G, args.pretrained)
+                if distill_init_info.get("applied"):
+                    tb = distill_init_info["teacher_blocks"]
+                    sb = distill_init_info["student_blocks"]
+                    print(f"[distill-init] smart depth remap applied: {tb} -> {sb} trunk blocks")
+                    print(f"[distill-init] trunk map: {distill_init_info['depth_map']}")
+                    print(
+                        f"[distill-init] missing={len(distill_init_info['missing'])} "
+                        f"unexpected={len(distill_init_info['unexpected'])}"
+                    )
+                else:
+                    print(
+                        "[distill-init] smart remap not applied: "
+                        f"{distill_init_info.get('reason', 'unknown reason')} "
+                        f"(teacher={distill_init_info.get('teacher_blocks')}, "
+                        f"student={distill_init_info.get('student_blocks')}); "
+                        "falling back to normal pretrained loading."
+                    )
+                    load_pretrained_G_flex(G, args.pretrained, device)
+            else:
+                load_pretrained_G_flex(G, args.pretrained, device)
+
+            if args.load_pretrained_D:
+                if args.temporal_disc_mode == 'delta':
+                    print('[warn] Loading pretrained Dt weights while --temporal_disc_mode=delta. Shapes are compatible, but Dt input semantics changed from RGB triplets.')
+                load_pretrained_discriminators(D, Dt, args.pretrained, device)
+
+    # Archives an existing run folder only for fresh runs (not --resume).
+    ckpt_dir = start_experiment(args, log_name="training_log.txt")
+    if args.causal_post:
+        active_bptt = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
+        print(f'[temporal] causal_unroll={args.causal_unroll} | bptt={active_bptt} | burn_in={args.causal_unroll-active_bptt}')
+        print(f'[temporal] Dt mode={args.temporal_disc_mode} | l_hf_temp_delta={args.l_hf_temp_delta:g}')
+        print(f'[temporal] freeze spatial={args.freeze_spatial} steps | freeze pre-temporal={args.freeze_pre_temporal} steps | post LR x{args.lr_post_mult:g}')
+
+    t0 = time.time()
+    G.train(); D.train()
+    train_iter = iter(train_dl)
+    epoch = 1
+    iters_per_epoch = len(train_dl)
+
+    for step in range(start_step+1, args.steps+1):
+        try:
+            lr_stack, hr_stack = next(train_iter)
+        except StopIteration:
+            epoch += 1
+            train_iter = iter(train_dl)
+            lr_stack, hr_stack = next(train_iter)
+
+        lr_stack = [x.to(device, non_blocking=True) for x in lr_stack]
+        hr_stack = [x.to(device, non_blocking=True) for x in hr_stack]
+
+        # Active BPTT tail is also the portion used for temporal supervision.
+        if args.causal_post:
+            active_len = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
+            active_start_cfg = args.causal_unroll - active_len
+            r = args.T // 2
+            gt_all = [hr_stack[r + i] for i in range(args.causal_unroll)]
+            gt_active_cfg = gt_all[active_start_cfg:]
+            center_cfg = len(gt_active_cfg) // 2
+            hr_center = gt_active_cfg[center_cfg]
+        else:
+            c0 = len(hr_stack) // 2
+            hr_center = hr_stack[c0]
+
+        # ---------------- Train spatial D ----------------
+        set_requires_grad(D, True)
+        set_requires_grad(Dt, True)
+        set_requires_grad(G, False)
+
+        opt_D.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
+            sr_seq_d, gt_seq_d, lr_centers_d, active_start_d = _training_sequences(
+                G, lr_stack, hr_stack, args
+            )
+            sr_active_d = sr_seq_d[active_start_d:]
+            gt_active_d = gt_seq_d[active_start_d:]
+            center_d = len(sr_active_d) // 2
+            sr_center_d = sr_active_d[center_d]
+            hr_center_d = gt_active_d[center_d]
+
+            real_logits, _ = D(hr_center_d, return_feats=True)
+            fake_logits, _ = D(sr_center_d.detach(), return_feats=True)
+            loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
+
+        scaler_D.scale(loss_D).backward()
+        scaler_D.unscale_(opt_D)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
+        scaler_D.step(opt_D)
+
+        # ---------------- Train temporal Dt ----------------
+        opt_Dt.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
+            real_temp_d = _temporal_disc_batch(gt_active_d, args.temporal_disc_mode)
+            fake_temp_d = _temporal_disc_batch([x.detach() for x in sr_active_d], args.temporal_disc_mode)
+            rlog_t, _ = Dt(real_temp_d, return_feats=True)
+            flog_t, _ = Dt(fake_temp_d, return_feats=True)
+            loss_Dt = d_hinge(rlog_t.mean(dim=(2,3)), flog_t.mean(dim=(2,3)))
+
+        scaler_D.scale(loss_Dt).backward()
+        scaler_D.unscale_(opt_Dt)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(Dt.parameters(), args.grad_clip)
+        scaler_D.step(opt_Dt)
+        scaler_D.update()
+
+        # ---------------- Train G ----------------
+        set_requires_grad(D, False)
+        set_requires_grad(Dt, False)
+        freeze_pre_now, freeze_spatial_now = _apply_generator_freeze_policy(G, step, args, start_step)
+
+        if args.causal_post:
+            if step == start_step + 1 and (freeze_pre_now or freeze_spatial_now):
+                print(f'[freeze] step {step} | pre-temporal={freeze_pre_now} | spatial={freeze_spatial_now} | post_refine=trainable')
+            if args.freeze_pre_temporal > 0 and step == start_step + args.freeze_pre_temporal + 1:
+                print(f'[freeze] step {step} | pre-temporal unfrozen')
+            if args.freeze_spatial > 0 and step == start_step + args.freeze_spatial + 1:
+                print(f'[freeze] step {step} | spatial trunk/ups/tail unfrozen')
+
+        opt_G.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
+            sr_seq, gt_seq, lr_centers, active_start = _training_sequences(
+                G, lr_stack, hr_stack, args
+            )
+            sr_active = sr_seq[active_start:]
+            gt_active = gt_seq[active_start:]
+            lr_active = lr_centers[active_start:]
+            center_i = len(sr_active) // 2
+            sr_center = sr_active[center_i]
+            hr_center = gt_active[center_i]
+
+            # Keep the expensive composite reconstruction objective on one
+            # representative output, while temporal losses supervise the full
+            # active recurrent tail.
+            rec = recon_loss(sr_center.clamp(0,1), hr_center)
+
+            if args.l_temp > 0 and len(sr_active) >= 3:
+                ti = center_i
+                # Ensure a valid interior triplet (for even active lengths use a
+                # central interior index rather than the last frame).
+                ti = max(1, min(ti, len(sr_active) - 2))
+                temp = temp_loss(
+                    sr_active[ti], sr_active[ti - 1], sr_active[ti + 1],
+                    lr_active[ti], lr_active[ti - 1], lr_active[ti + 1]
+                )
+            else:
+                temp = torch.tensor(0.0, device=device)
+
+            if args.l_hf_temp_delta > 0 and len(sr_active) >= 2:
+                hf_temp_delta = hf_temp_delta_loss(sr_active, gt_active)
+            else:
+                hf_temp_delta = torch.tensor(0.0, device=device)
+
+            with torch.no_grad():
+                _, real_feats_g = D(hr_center, return_feats=True)
+            fake_logits, fake_feats = D(sr_center, return_feats=True)
+
+            adv_w = ramp(args.adv_weight, step, args.adv_warmup)
+            adv_raw = g_hinge(fake_logits.mean(dim=(2,3)))
+            adv = adv_raw * adv_w
+            fm = feature_matching(real_feats_g, fake_feats) * args.fm_weight
+
+            if len(sr_active) >= 3:
+                real_temp_g = _temporal_disc_batch(gt_active, args.temporal_disc_mode)
+                fake_temp_g = _temporal_disc_batch(sr_active, args.temporal_disc_mode)
+                with torch.no_grad():
+                    _, real_feat_t = Dt(real_temp_g, return_feats=True)
+                fake_log_t, fake_feat_t = Dt(fake_temp_g, return_feats=True)
+
+                adv_w_t = ramp(args.adv_weight_t, step, args.adv_warmup)
+                adv_t_raw = g_hinge(fake_log_t.mean(dim=(2,3)))
+                adv_t = adv_t_raw * adv_w_t
+                fm_t = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
+            else:
+                fm_t = torch.tensor(0.0, device=device)
+                adv_t = torch.tensor(0.0, device=device)
+
+            loss_G = (
+                rec
+                + temp * args.l_temp
+                + hf_temp_delta * args.l_hf_temp_delta
+                + fm + adv + fm_t + adv_t
+            )
+
+        scaler_G.scale(loss_G).backward()
+        scaler_G.unscale_(opt_G)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(G.parameters(), args.grad_clip)
+        scaler_G.step(opt_G)
+        scaler_G.update()
+
+        sched_G.step(); sched_D.step(); sched_Dt.step()
+
+        if step % args.print_every == 0:
+            dt = time.time() - t0
+            iter_in_epoch = ((step - 1) % iters_per_epoch) + 1
+            lr_groups = sched_G.get_last_lr()
+            lr_msg = f"lrG {lr_groups[0]:.2e}"
+            if len(lr_groups) > 1:
+                lr_msg += f" lrPost {lr_groups[1]:.2e}"
+            print(f"[{step:6d}/{args.steps}] | epoch {epoch:04d} ({iter_in_epoch:05d}/{iters_per_epoch:05d}) | rec {rec.item():.3f} temp {temp.item():.3f} hfΔ {hf_temp_delta.item():.3f} fm {fm.item():.3f} adv {adv.item():.6e} | lossD {loss_D.item():.4f} lossDt {loss_Dt.item():.4f} | {lr_msg} lrD {sched_D.get_last_lr()[0]:.2e} | {dt/args.print_every:.3f}s/it")
+            t0 = time.time()
+
+        if step % args.val_every == 0:
+            save_root = os.path.join(ckpt_dir, "val_vis_vsr") if step % args.val_save_every == 0 else None
+            v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=save_root, step=step, scale=args.scale,
+                                               lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop,
+                                               val_max_save=args.val_max_save)
+            msg = f"[VAL] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
+            if v_lpips is not None: msg += f" | LPIPS {v_lpips:.4f}"
+            print(msg)
+            ckpt_path = os.path.join(ckpt_dir, f"vsr_ckpt_step{step:07d}.pt")
+            save_ckpt({
+                'G': G.state_dict(),
+                'arch': G.arch_config(),
+                'D': D.state_dict(),
+                'Dt': Dt.state_dict(),
+
+                'opt_G': opt_G.state_dict(),
+                'opt_D': opt_D.state_dict(),
+                'opt_Dt': opt_Dt.state_dict(),
+
+                'sched_G': sched_G.state_dict(),
+                'sched_D': sched_D.state_dict(),
+                'sched_Dt': sched_Dt.state_dict(),
+
+                'scaler_G': scaler_G.state_dict(),
+                'scaler_D': scaler_D.state_dict(),
+
+                'step': step,
+                'val_psnr': v_psnr,
+                'val_ssim': v_ssim,
+                'train_config': vars(args)
+            }, ckpt_path)
+
+    save_generator(G, os.path.join(ckpt_dir, "vsr_G_final.pt"), train_config=vars(args))
+
+
+
+if __name__ == "__main__":
+    main()

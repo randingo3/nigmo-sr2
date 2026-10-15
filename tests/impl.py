@@ -234,15 +234,18 @@ def vsr_stream(model, frames, **kw):
 
 
 def bvsrpp_chunked(model, frames, **kw):
-    return _m("basicvsrpp_infer_fast").infer_sequence_chunked(model, frames, **kw)
+    from nigmo_sr.vsr.inference.chunked import infer_sequence_chunked
+    return infer_sequence_chunked(model, frames, **kw)
 
 
 def load_sisr_into_vsr(G, path):
-    return _m("train_vsr_gan").load_sisr_into_vsr(G, path, "cpu")
+    from nigmo_sr.vsr.train.init_weights import load_sisr_into_vsr as f
+    return f(G, path, "cpu")
 
 
 def smart_depth_remap(G, path):
-    return _m("distill").smart_depth_remap_pretrained(G, path)
+    from nigmo_sr.vsr.distill import smart_depth_remap_pretrained
+    return smart_depth_remap_pretrained(G, path)
 
 
 def bvsrpp_load_pretrained_flexible(model, obj):

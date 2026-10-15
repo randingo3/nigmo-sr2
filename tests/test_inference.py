@@ -61,6 +61,18 @@ def test_load_sisr_into_vsr(tmp_path):
     assert torch.equal(G.tail.weight, edsr.tail[1].weight)
 
 
+def test_pretrained_flex_routes_sisr_checkpoints(tmp_path):
+    from nigmo_sr.vsr.train.init_weights import load_pretrained_G_flex
+    edsr = seeded_fill(build("sisr_edsr_x2"))
+    path = tmp_path / "edsr_last_G.pt"
+    torch.save(edsr.state_dict(), path)  # raw state dict, like *_last_G.pt
+    seed_all(0)
+    G = impl.vsr_vsrnet(scale=2, n_feats=16, n_resblocks=3, T=3)
+    load_pretrained_G_flex(G, str(path), "cpu")
+    assert torch.equal(G.feat[0].weight, edsr.head.weight)
+    assert torch.equal(G.trunk[2].body[0].weight, edsr.body[2].body[0].weight)
+
+
 def test_smart_depth_remap(tmp_path, fixture_store):
     seed_all(0)
     teacher = seeded_fill(impl.vsr_propvsr(scale=2, n_feats=16, n_resblocks=6, T=3))

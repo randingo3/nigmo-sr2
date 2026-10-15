@@ -99,13 +99,16 @@ def build_vsr(cfg: Dict[str, Any]) -> torch.nn.Module:
     return cls(**{k: v for k, v in cfg.items() if k in params})
 
 
-def resolve_config(obj, sd=None, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def resolve_config(obj, sd=None, overrides: Optional[Dict[str, Any]] = None,
+                   fallbacks: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """``fallbacks`` only fill in what the checkpoint doesn't say; ``overrides`` always win."""
     sd = sd if sd is not None else extract_generator_state(obj)
     meta = arch_from_checkpoint(obj)
     name = meta.get("name") or detect_arch(sd)
     if name == "basicvsrpp" and "name" not in meta and meta:
         meta["name"] = name  # BasicVSR++ checkpoints predate the "name" field
     cfg = {"name": name}
+    cfg.update({k: v for k, v in (fallbacks or {}).items() if v is not None})
     cfg.update(_from_train_config(obj, name))
     cfg.update(infer_config_from_state(sd) if not meta else {})
     cfg.update(meta)
@@ -113,7 +116,8 @@ def resolve_config(obj, sd=None, overrides: Optional[Dict[str, Any]] = None) -> 
     return cfg
 
 
-def build_from_checkpoint(obj, overrides: Optional[Dict[str, Any]] = None) -> Tuple[torch.nn.Module, Dict[str, Any]]:
+def build_from_checkpoint(obj, overrides: Optional[Dict[str, Any]] = None,
+                          fallbacks: Optional[Dict[str, Any]] = None) -> Tuple[torch.nn.Module, Dict[str, Any]]:
     """Return ``(model_with_weights, config)``.
 
     Loading is strict except for modules that may legitimately be absent from
@@ -121,7 +125,7 @@ def build_from_checkpoint(obj, overrides: Optional[Dict[str, Any]] = None) -> Tu
     the stack_only ``reduce`` conv (never saved before it became a real layer).
     """
     sd = extract_generator_state(obj, strip=("module.", "generator."))
-    cfg = resolve_config(obj, sd, overrides)
+    cfg = resolve_config(obj, sd, overrides, fallbacks)
     model = build_vsr(cfg)
     inc = model.load_state_dict(sd, strict=False)
     allowed_missing = ("post_refine.", "reduce.")
