@@ -140,8 +140,18 @@ filter works on video** and is applied to each frame. **Temporal filters** see t
   how fast it changes.
 - **MPEG-2 Compression**: a real MPEG-2 encode/decode through libavcodec (PyAV, with an ffmpeg-CLI
   fallback). It produces genuine blocking, mosquito noise, GOP pulsing and motion-compensation errors.
-  *Motion search = zero* deliberately breaks motion compensation. It takes about 15–30 ms per
-  16-frame 256×256 clip, so it is usable as a training-time augmentation.
+  It takes about 15–30 ms per 16-frame 256×256 clip, so it is usable as a training-time augmentation.
+  Controls for motion-compensation problems (ghost trails, smeared motion, stuck grain):
+  - *bitrate cap (bpp)*: the main lever. Above 0 it replaces the fixed quantizer with a capped
+    bitrate in bits per pixel per frame (about 0.6 is decent, 0.15 is starved, and 0.08 or less hits
+    the codec's floor). The cap is a pressure, not an exact target: hard content overshoots it. At a
+    fixed quantizer the encoder just intra-codes badly predicted blocks, but under a cap it can't, so
+    the options below hurt about 3–4 dB instead of about 0.5–1 dB.
+  - *motion search*: set it to `zero` to switch the search off.
+  - *search range (px)*: limits motion vectors, so anything faster is mispredicted.
+  - *vector penalty*: makes motion vectors costly, which gives a "lazy" encoder that prefers no
+    motion.
+  - *interlaced*: field DCT and field motion estimation, as in broadcast and DVD.
 
 **Video Script Lab**: double-click `Video Script Lab.pyw` (or run `python scripts/video_lab.py`).
 It needs Pillow, numpy and PyAV (`pip install av`), not torch. It works like Image Script Lab, with

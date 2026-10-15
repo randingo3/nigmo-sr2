@@ -207,3 +207,40 @@ def test_video_io_round_trip(tmp_path):
     save_frames(clip, str(tmp_path / "seq"))
     info = probe(str(tmp_path / "seq"))
     assert info.kind == "frames" and _same(read_segment(info, 3, 4), clip[3:7])
+
+
+def _fast_pan(n=24, w=192, h=144, speed=8):
+    # image-like texture (noise upsampled 8x) panning fast enough to need real motion search
+    rng = np.random.RandomState(0)
+    big = np.asarray(Image.fromarray(rng.randint(0, 256, (90, 120, 3)).astype(np.uint8)).resize((960, 720), Image.BICUBIC))
+    return Clip(Image.fromarray(np.ascontiguousarray(big[100:100 + h, 10 + speed * i:10 + speed * i + w])) for i in range(n))
+
+
+@pytest.mark.skipif(not HAS_AV, reason="PyAV not installed")
+def test_mpeg2_bitrate_cap_amplifies_motion_problems():
+    clip = _fast_pan()
+    q = lambda **kw: np.mean([_psnr(a, b) for a, b in zip(clip, mpeg2_compress(clip, **kw))])
+    starved = q(bitrate_bpp=0.15)
+    assert q(bitrate_bpp=0.6) > starved + 2            # the cap really constrains quality
+    for kw in (dict(motion_est="zero"), dict(me_range=4), dict(mv_penalty=16.0), dict(interlaced=True)):
+        assert q(bitrate_bpp=0.15, **kw) < starved - 1, kw   # each option makes motion handling worse
+    assert _same(mpeg2_compress(clip, bitrate_bpp=0.1, me_range=4, mv_penalty=4.0),
+                 mpeg2_compress(clip, bitrate_bpp=0.1, me_range=4, mv_penalty=4.0))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_mpeg2_new_options_run_on_every_backend(backend, monkeypatch):
+    monkeypatch.setattr(temporal, "MPEG2_BACKEND", backend)
+    clip = Clip(f.crop((0, 0, 63, 47)) for f in _panning_clip(9))
+    for kw in (dict(bitrate_bpp=0.05), dict(bitrate_bpp=0.5, interlaced=True), dict(me_range=2, mv_penalty=8.0)):
+        out = mpeg2_compress(clip, **kw)
+        assert len(out) == len(clip) and out.size == (63, 47)
+
+
+def test_mpeg2_options_reach_the_encoder():
+    opts = temporal._mpeg2_options(12, 15, 2, "epzs", bitrate_bpp=0.2, me_range=6, mv_penalty=4.0, interlaced=True,
+                                   width=320, height=240)
+    assert opts["b"] == opts["maxrate"] == str(int(0.2 * 320 * 240 * 25)) and opts["qmax"] == "31"
+    assert opts["me_range"] == "6" and opts["mepc"] == "1024" and opts["flags"] == "+ildct+ilme"
+    fixed = temporal._mpeg2_options(12, 15, 2, "epzs")
+    assert fixed["qmin"] == fixed["qmax"] == "12" and not {"b", "me_range", "mepc", "flags"} & set(fixed)

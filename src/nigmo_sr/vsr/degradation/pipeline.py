@@ -34,9 +34,13 @@ def _micro_shimmer(clip, s, log):
 
 def _mpeg2(clip, s, log):
     kw = {"qscale": int(round(s.get("qscale", 8))), "gop": int(round(s.get("gop", 12))),
-          "bframes": int(round(s.get("bframes", 2))), "motion_est": s.get("motion_est", "epzs")}
+          "bframes": int(round(s.get("bframes", 2))), "motion_est": s.get("motion_est", "epzs"),
+          "bitrate_bpp": float(s.get("bitrate_bpp", 0.0)), "me_range": int(round(s.get("me_range", 0))),
+          "mv_penalty": float(s.get("mv_penalty", 1.0)), "interlaced": bool(s.get("interlaced", False))}
     log["mpeg2_qscale"] = kw["qscale"]
-    _op(log, f"mpeg2(q={kw['qscale']},gop={kw['gop']},bf={kw['bframes']},me={kw['motion_est']})")
+    rate = f"bpp={kw['bitrate_bpp']:.3g}" if kw["bitrate_bpp"] > 0 else f"q={kw['qscale']}"
+    _op(log, f"mpeg2({rate},gop={kw['gop']},bf={kw['bframes']},me={kw['motion_est']},range={kw['me_range']},"
+             f"pen={kw['mv_penalty']:.3g},il={int(kw['interlaced'])})")
     return mpeg2_compress(clip, **kw)
 
 

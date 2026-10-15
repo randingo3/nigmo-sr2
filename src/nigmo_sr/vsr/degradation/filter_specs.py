@@ -23,9 +23,14 @@ TEMPORAL_SPECS: List[FilterSpec] = [
                (I("qscale", 8, 1, 31, label="quantizer (1-31)"),
                 I("gop", 12, 1, 60, label="GOP length"),
                 I("bframes", 2, 0, 4, label="B-frames"),
-                C("motion_est", "epzs", ("epzs", "xone", "zero"), label="motion search")),
-               doc="Real MPEG-2 encode/decode: blocking, mosquito noise, GOP pulsing, "
-                   "motion-compensation errors (motion search 'zero' exaggerates them)."),
+                C("motion_est", "epzs", ("epzs", "xone", "zero"), label="motion search"),
+                F("bitrate_bpp", 0.0, 0, 1, 0.01, label="bitrate cap (bpp)"),
+                I("me_range", 0, 0, 64, label="search range (px)"),
+                F("mv_penalty", 1.0, 1, 32, 0.5, label="vector penalty"),
+                C("interlaced", False, (False, True), label="interlaced")),
+               doc="Real MPEG-2 encode/decode: blocking, mosquito noise, GOP pulsing, motion-compensation "
+                   "errors. A bitrate cap (> 0 bpp; quantizer then unused) is what makes bad motion search "
+                   "(zero / small range / high vector penalty) visible."),
 ]
 
 VIDEO_FILTER_SPECS: List[FilterSpec] = list(FILTER_SPECS) + TEMPORAL_SPECS

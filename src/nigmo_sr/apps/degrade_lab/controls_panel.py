@@ -172,6 +172,8 @@ class BlockWidget(ttk.Frame):
 
         title = block.spec.label if isinstance(block, FilterBlock) else "Custom code"
         label_text = " / ".join(t.strip(" #") for t in block.label if t.strip(" #"))
+        if len(label_text) > 32:  # long comments would squeeze the filter name out of the header
+            label_text = label_text[:31].rstrip() + "…"
         self.title = ttk.Label(header, text=title, style="BlockTitle.TLabel", cursor="hand2")
         self.title.grid(row=0, column=3, sticky="w")
         self.title.bind("<Button-1>", lambda _e: self.toggle_collapse())

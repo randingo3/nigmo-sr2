@@ -133,12 +133,34 @@ MPEG2_BACKEND = os.environ.get("NIGMO_MPEG2_BACKEND", "auto")
 MPEG2_FPS = 25
 
 
-def _mpeg2_options(qscale, gop, bframes, motion_est):
-    # A fixed quantizer (qmin == qmax). libavcodec's rate control can't hold a bitrate
-    # target on the few-frame clips used in training, so there is no bitrate mode.
-    q = str(int(np.clip(round(qscale), 1, 31)))
-    return {"g": str(max(1, int(gop))), "bf": str(int(np.clip(bframes, 0, 4))), "motion_est": str(motion_est),
-            "qmin": q, "qmax": q, "threads": "1"}
+#: VBV buffer used by the bitrate cap, in frames' worth of bits (small = harsh, like a starved encoder).
+MPEG2_VBV_FRAMES = 6
+
+
+def _mpeg2_options(qscale, gop, bframes, motion_est, bitrate_bpp=0.0, me_range=0, mv_penalty=1.0,
+                   interlaced=False, width=0, height=0):
+    """libavcodec mpeg2video options (the same names work for PyAV and the ffmpeg CLI)."""
+    opts = {"g": str(max(1, int(gop))), "bf": str(int(np.clip(bframes, 0, 4))), "motion_est": str(motion_est),
+            "threads": "1"}
+    if bitrate_bpp and bitrate_bpp > 0:
+        # Capped bitrate (VBV): the encoder can't afford to fix bad predictions, so motion
+        # compensation errors, skipped/coarse P/B blocks and stuck grain show up. The rate is a
+        # *pressure*, not an exact target: on hard content (fast motion, poor motion search) the
+        # actual rate overshoots, and below ~0.1 bpp it bottoms out at quantizer 31.
+        rate = max(16_000, int(float(bitrate_bpp) * width * height * MPEG2_FPS))
+        buf = max(int(rate / MPEG2_FPS * MPEG2_VBV_FRAMES), 32_768)
+        opts.update({"b": str(rate), "maxrate": str(rate), "minrate": "0", "bufsize": str(buf), "bt": str(rate),
+                     "qmin": "2", "qmax": "31"})
+    else:
+        q = str(int(np.clip(round(qscale), 1, 31)))
+        opts.update({"qmin": q, "qmax": q})
+    if me_range and int(me_range) > 0:
+        opts["me_range"] = str(int(me_range))
+    if mv_penalty and float(mv_penalty) != 1.0:
+        opts["mepc"] = str(max(1, int(round(256 * float(mv_penalty)))))
+    if interlaced:
+        opts["flags"] = "+ildct+ilme"
+    return opts
 
 
 def _mpeg2_pyav(frames: List[np.ndarray], opts: dict) -> List[np.ndarray]:
@@ -195,13 +217,28 @@ def mpeg2_compress(
     gop: int = 12,
     bframes: int = 2,
     motion_est: str = "epzs",
+    bitrate_bpp: float = 0.0,
+    me_range: int = 0,
+    mv_penalty: float = 1.0,
+    interlaced: bool = False,
 ) -> Clip:
     """Real MPEG-2 round trip (4:2:0, I/P/B frames, motion compensation).
 
-    * ``qscale`` 1 (best) .. 31 (worst): fixed quantizer.
+    * ``qscale`` 1 (best) .. 31 (worst): fixed quantizer (ignored when ``bitrate_bpp`` > 0).
     * ``gop``: frames between I-frames; ``bframes``: B-frames between references.
-    * ``motion_est``: "epzs" (normal), "xone", or "zero" (no motion search: every
-      moving area is badly predicted, exaggerating motion-compensation artefacts).
+    * ``motion_est``: "epzs" (normal), "xone", or "zero" (no motion search).
+    * ``bitrate_bpp``: > 0 caps the bitrate (bits per pixel per frame, resolution
+      independent; ~0.6 decent, ~0.15 starved, <= 0.08 the codec's floor). This is
+      what makes motion-compensation problems visible: at a fixed quantizer the
+      encoder simply intra-codes badly predicted blocks, under a cap it can't.
+    * ``me_range``: limit motion vectors to +-N pixels (0 = unlimited); motion
+      faster than N px/frame is mispredicted.
+    * ``mv_penalty``: multiplier on the cost of motion vectors (1 = normal); high
+      values make a "lazy" encoder that prefers no motion (more stuck/smeared areas).
+    * ``interlaced``: field-based DCT and motion estimation, as in broadcast/DVD.
+
+    Bad motion search (``motion_est="zero"``, small ``me_range``, high ``mv_penalty``)
+    costs about 0.5-1 dB at a fixed quantizer but 3-4 dB under a bitrate cap.
     """
     clip = as_clip(clip)
     if not len(clip):
@@ -211,7 +248,7 @@ def mpeg2_compress(
     ph, pw = h + (h % 2), w + (w % 2)   # yuv420p needs even dimensions
     if (ph, pw) != (h, w):
         arrs = [np.pad(a, ((0, ph - h), (0, pw - w), (0, 0)), mode="edge") for a in arrs]
-    opts = _mpeg2_options(qscale, gop, bframes, motion_est)
+    opts = _mpeg2_options(qscale, gop, bframes, motion_est, bitrate_bpp, me_range, mv_penalty, interlaced, pw, ph)
     run = _mpeg2_pyav if mpeg2_backend() == "pyav" else _mpeg2_ffmpeg
     dec = run([np.ascontiguousarray(a) for a in arrs], opts)
     if len(dec) != len(arrs):
