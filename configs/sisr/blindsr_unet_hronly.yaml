@@ -1,0 +1,16 @@
+# BlindSR UNet trained from HR only; LR synthesized by random degradation presets
+# (src/nigmo_sr/sisr/degradation/presets/training.py).   (was SISR/_train_HRaug.bat)
+#   python scripts/train_sisr.py gan-hronly --config configs/sisr/blindsr_unet_hronly.yaml --exp_name NAME --dataset DATA
+# (The old .bat also passed --n_feats 128 --kernelsize 3; those only apply to arch=edsr.)
+arch: blindsr_unet
+model_preset: small
+scale: 2
+hr_crop: 256
+crop_mode: random
+batch_size: 12
+steps: 40000
+val_every: 200
+degrade_pad_hr: 12
+save_lr_augs: true
+lr_degrade_prob: 1.0
+val_degrade_prob: 1.0

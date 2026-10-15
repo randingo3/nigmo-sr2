@@ -1,0 +1,24 @@
+# PropVSR with the causal post-trunk refiner, fine-tuned from a PropVSR checkpoint.
+#   python scripts/train_vsr.py gan --config configs/vsr/propvsr_causal_gan.yaml --exp_name NAME --dataset DATA --pretrained PROPVSR_CKPT
+temporal_mode: propagation
+scale: 2
+hr_crop: 256
+T: 5
+batch: 2
+steps: 50000
+amp: true
+val_every: 500
+val_save_every: 500
+val_crop: 256
+# causal refiner: a small recurrent block after the trunk, zero-initialized (starts as identity)
+causal_post: true
+causal_post_blocks: 3
+causal_unroll: 5        # consecutive outputs generated per sample
+causal_bptt: 3          # last N outputs keep gradients; earlier ones are recurrent burn-in
+lr_post_mult: 1.0       # LR multiplier for the refiner's own param group
+freeze_pre_temporal: 0  # steps to freeze feat/flow/fusers
+freeze_spatial: 0       # steps to freeze trunk/ups/tail
+# temporal objectives
+l_temp: 0.1
+l_hf_temp_delta: 0.1
+temporal_disc_mode: delta   # Dt sees [center, center-prev, next-center]

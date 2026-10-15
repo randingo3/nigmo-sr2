@@ -1,0 +1,13 @@
+# Sliding-window VSRNet (offset alignment + temporal attention) with spatial + temporal GAN.   (was VSR/_train.bat)
+#   python scripts/train_vsr.py gan --config configs/vsr/vsrnet_offset_attn_gan.yaml --exp_name NAME --dataset DATA
+temporal_mode: offset_attn
+scale: 2
+hr_crop: 256
+T: 5
+batch: 5
+steps: 200000
+val_every: 200
+val_save_every: 200
+val_crop: 256
+adv_warmup: 500
+amp: true

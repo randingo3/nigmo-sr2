@@ -2,3 +2,13 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.egg-info/
+# training / inference artefacts (created at runtime)
+/checkpoints/
+/data/
+/models/
+/results/
+/LR/
+/degrade_preview/
+*.pt
+*.pth
+*.tmp

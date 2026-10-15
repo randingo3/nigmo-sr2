@@ -1,0 +1,17 @@
+# Supervised (non-GAN) EDSR on paired LR/HR.   (was SISR/_train.bat)
+#   python scripts/train_sisr.py supervised --config configs/sisr/edsr_paired.yaml --exp_name NAME --dataset DATA [--pretrained CKPT]
+arch: edsr
+scale: 2
+n_feats: 64
+n_resblocks: 115
+hr_crop: 256
+crop_mode: random
+batch_size: 24
+steps: 40000
+lr: 2.0e-4
+# composite loss
+l_pix: 0.7
+l_grad: 0.15
+l_freq: 0.10
+l_perc: 0.05
+freq_cutoff: 0.20

@@ -1,6 +1,6 @@
 # Regression tests
 
-CPU-only, about 10 s: `pytest tests -q`
+CPU-only, about 15 s: `pytest -q`
 
 These tests pin the behaviour of the code as it was before the package restructure:
 
@@ -24,4 +24,4 @@ Only regenerate on purpose, i.e. when a behaviour change is intended:
 NIGMO_REGEN=1 pytest tests -q
 ```
 
-The committed fixtures were captured from commit `b2c38c7`, the last commit before the restructure.
+The committed fixtures were captured from commit `b2c38c7` (the original `SISR/` and `VSR/` scripts, before the restructure). `tests/impl.py` maps each pinned behaviour onto the `nigmo_sr` package.

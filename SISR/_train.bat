@@ -1,2 +1,0 @@
-python train_sisr.py --expname dbpromoimages-v2 --data_root data --dataset dbpromoimages --hr_crop 256  --crop_mode random --batch_size 24 --steps 40000 --pretrained checkpoints/dbpromoimages/sisr_x2_r115_f64_159000.pt
-pause

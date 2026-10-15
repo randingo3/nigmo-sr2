@@ -1,28 +1,10 @@
 """Adapter between the regression tests and the code under test.
 
-Phase 0: points at the original flat SISR/ and VSR/ scripts. As code moves
-into the nigmo_sr package these functions are re-pointed; the tests and the
-fixtures they compare against stay unchanged.
+The fixtures were captured from the pre-restructure SISR/ and VSR/ scripts
+(commit b2c38c7). Each function here maps one of those behaviours onto the
+nigmo_sr package, so the tests prove the package reproduces them.
 """
-import importlib
-import sys
-from pathlib import Path
 from types import SimpleNamespace
-
-import torchvision
-
-REPO = Path(__file__).resolve().parents[1]
-for p in (REPO / "SISR", REPO / "VSR", REPO / "SISR" / "degradation_modules"):
-    if str(p) not in sys.path:
-        sys.path.append(str(p))
-
-
-def _m(name):
-    return importlib.import_module(name)
-
-
-def _no_download_vgg(module):
-    module.vgg19 = lambda weights=None: torchvision.models.vgg19(weights=None)
 
 
 # ----------------------------------------------------------------- archs

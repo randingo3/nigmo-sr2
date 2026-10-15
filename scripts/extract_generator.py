@@ -5,6 +5,7 @@
 Works for SISR and VSR checkpoints in any format the repo has written. If the
 source has arch metadata it is kept, so inference needs no size flags.
 """
+import _bootstrap  # noqa: F401  (adds ../src to sys.path if the package isn't installed)
 import argparse
 import sys
 

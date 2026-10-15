@@ -1,2 +1,152 @@
 # nigmo-sr
-SISR and VSR
+
+Single-image (SISR) and video (VSR) super-resolution: training, inference and
+synthetic degradation tooling, as one installable package (`nigmo_sr`).
+
+| Task | Architectures |
+| --- | --- |
+| SISR | EDSR-Lite, BlindSR UNet (degradation-conditioned, `tiny`/`small`/`large`/`xl` presets) |
+| VSR  | VSRNet (sliding window, offset alignment + temporal attention), PropVSR (bidirectional propagation, optional causal post-trunk refiner), BasicVSR++ |
+
+## Install
+
+```bash
+pip install -e .            # core (torch, torchvision, numpy, pillow, pyyaml)
+pip install -e .[video]     # + opencv for video inference / distillation
+pip install -e .[lpips,dev] # + LPIPS metric, pytest
+```
+
+Colab: clone the repo, then run `!pip install -e /content/nigmo-sr`. The scripts in
+`scripts/` also work from a plain checkout without installing; they add `src/` to
+the import path themselves.
+
+## Layout
+
+```
+configs/            YAML recipes (sisr/, vsr/); every key is a CLI flag, CLI flags win
+scripts/            entry points (train_sisr.py, train_vsr.py, infer_*.py, ...)
+scripts/windows/    .bat launchers (run from anywhere; they cd to the repo root)
+src/nigmo_sr/
+  common/           blocks, warping, checkpoints, config, logging, image/video IO, runtime
+  losses/           composite (SISR/VSR variants), adversarial, temporal
+  metrics/          PSNR/SSIM, LPIPS
+  discriminators/   spectral-norm PatchGAN
+  sisr/             archs/ (edsr, blindsr_unet/), data/, degradation/, train/, inference/
+  vsr/              archs/ (vsrnet/, propvsr/, basicvsrpp/), data/, train/, distill/, inference/
+  apps/degrade_lab/ Image Script Lab (Tk GUI for designing degradation presets)
+tests/              regression suite (pytest, CPU, ~15 s)
+docs/               restructure plan
+```
+
+## Data layout
+
+```
+data/<dataset>/HR, LR, valHR, valLR           # local:  --host local --data_root data --dataset <dataset>
+/content/dataset/HR, LR, valHR, valLR          # Colab:  --host colab  (or set NIGMO_COLAB_ROOT)
+```
+
+SISR folders hold images directly. VSR folders hold one sub-folder per sequence
+(`HR/<seq>/00000.png`, ...). LR/HR frames are paired by file name. The HR-only
+SISR trainer needs `HR/` and `valHR/` only.
+
+## Training
+
+All commands run from the repo root. Outputs go to `checkpoints/<exp_name>/`,
+which holds the checkpoints, `train.log`, `args.yaml` (fully resolved flags) and
+validation images. An existing folder is archived, unless you are resuming with `--resume`.
+
+```bash
+# SISR: HR-only BlindSR UNet with on-the-fly degradations
+python scripts/train_sisr.py gan-hronly --config configs/sisr/blindsr_unet_hronly.yaml --exp_name myrun --dataset mydata
+
+# SISR: paired LR/HR GAN (EDSR by default; --arch blindsr_unet works too)
+python scripts/train_sisr.py gan --config configs/sisr/edsr_gan_paired.yaml --exp_name myrun --dataset mydata --pretrained G.pt
+
+# SISR: supervised (no GAN)
+python scripts/train_sisr.py supervised --config configs/sisr/edsr_paired.yaml --exp_name myrun --dataset mydata
+
+# VSR: VSRNet / PropVSR / PropVSR + causal refiner
+python scripts/train_vsr.py gan --config configs/vsr/vsrnet_offset_attn_gan.yaml --exp_name myrun --dataset mydata
+python scripts/train_vsr.py gan --config configs/vsr/propvsr_causal_gan.yaml --exp_name myrun --dataset mydata --pretrained prop.pt
+
+# VSR: BasicVSR++
+python scripts/train_vsr.py basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml --exp_name myrun --dataset mydata
+```
+
+Run `python scripts/train_sisr.py <mode> -h` (or `train_vsr.py`) for every flag.
+`--resume` restores an exact training state. `--pretrained` takes generator
+weights in any format. For VSR it also accepts a SISR EDSR checkpoint, which is
+mapped into the VSR trunk, or a deeper PropVSR checkpoint with `--distill`.
+
+## Inference
+
+The architecture and its size come from the checkpoint, so size flags are only needed as overrides.
+
+```bash
+python scripts/infer_sisr.py --ckpt G.pt --lr_dir LR --out_dir results --batch 2 --channels_last --async_save
+python scripts/batch_infer_sisr.py --ckpt G.pt --lr_root LR --out_root results     # every subfolder of LR/
+python scripts/infer_vsr.py --weights G.pt --lr_root LR --out_root results --precision fp16
+```
+
+`infer_vsr.py` handles VSRNet, PropVSR (incl. causal) and BasicVSR++. It reads every
+video file (written as UTVideo `.avi`, which needs `ffmpeg`) and every image-sequence
+folder in `--lr_root`. To shrink a PropVSR on the fly, use
+`--n_resblocks 10 --distill`. To do it ahead of time, use `scripts/distill_vsr.py`.
+
+## Checkpoints
+
+New generator files are `{"G": state_dict, "arch": {...}, "format": 2}`. Full
+training checkpoints also carry `arch`. Every older format still loads, including
+`{"G"}`, `{"model"}`, raw state dicts and `module.`-prefixed weights.
+`python scripts/extract_generator.py full_GD.pt G.pt` strips optimizers and discriminators.
+
+## Degradations
+
+The HR-only trainer synthesizes LR images by sampling a random preset from
+`src/nigmo_sr/sisr/degradation/presets/training.py`. Each preset is a list of steps
+(`op` + parameter ranges + `probability`). A snapshot of the presets is copied into
+each run folder.
+
+- Preview a preset: `python -m nigmo_sr.sisr.degradation.preview HR.png -n 25 --preset NAME`
+- Design one interactively: `python scripts/degrade_lab.py`, then use "Export Stack → training presets".
+
+## Tests
+
+```bash
+pytest -q
+```
+
+The suite pins the behaviour of the original scripts: state-dict keys (so old
+checkpoints keep loading), forward outputs of every architecture, losses, degradation
+presets, dataset samples and inference helpers. See `tests/README.md`.
+
+## Migrating from the old `SISR/` / `VSR/` scripts
+
+| Old | New |
+| --- | --- |
+| `SISR/train_sisr.py` | `scripts/train_sisr.py supervised` |
+| `SISR/train_sisr_gan.py` | `scripts/train_sisr.py gan` |
+| `SISR/train_sisr_gan_hronly.py` | `scripts/train_sisr.py gan-hronly` |
+| `SISR/infer_sisr_gan.py`, `infer_sisr_gan_unet.py` | `scripts/infer_sisr.py` |
+| `SISR/batchLR.py` | `scripts/batch_infer_sisr.py` |
+| `SISR/checkpoints/extract_G_from_GD.py` | `scripts/extract_generator.py` |
+| `SISR/degradation_modules/image_script_lab.py` | `scripts/degrade_lab.py` |
+| `VSR/train_vsr_gan.py` | `scripts/train_vsr.py gan` |
+| `VSR/train_basicvsrpp.py` | `scripts/train_vsr.py basicvsrpp` |
+| `VSR/vsr_infer.py`, `vsr_infer_fast.py`, `basicvsrpp_infer_fast.py` | `scripts/infer_vsr.py` |
+| `_*.bat` | `scripts/windows/*.bat` + `configs/` |
+
+The old flags are accepted. `--expname` still works as an alias of `--exp_name`, and
+`--host` now defaults to `local`. Behaviour changes, all deliberate fixes:
+
+- `supervised`: the recipe that used to be hard-coded in `main()` is now a set of flags
+  with the same defaults. `--data_root` and `--hr_crop` now apply to training, not only validation.
+- VSRNet `stack_only`: the 1×1 fusion conv is now a real, trained layer. Before, it was
+  re-created with random weights on every forward call.
+- VSR `--pretrained` with a SISR checkpoint now maps EDSR weights into the VSR trunk.
+  Before, it was mis-detected as a VSR checkpoint and only partly loaded.
+- VSRNet inference uses the training crop (`lr_train_crop`) stored with the checkpoint.
+  Before, it always assumed 64.
+- VSR inference loads strictly: an architecture mismatch is an error, not a silent partial load.
+- Checkpoint-free arch inference now detects x1 EDSR and x4 BlindSR UNet correctly.
+- Resuming no longer archives the run folder.

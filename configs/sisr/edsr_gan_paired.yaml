@@ -1,0 +1,22 @@
+# EDSR + spectral-norm PatchGAN on paired LR/HR.   (was SISR/_train_gan.bat)
+#   python scripts/train_sisr.py gan --config configs/sisr/edsr_gan_paired.yaml --exp_name NAME --dataset DATA --pretrained GD_CKPT
+arch: edsr
+scale: 2
+n_feats: 64
+n_resblocks: 115
+hr_crop: 256
+crop_mode: random
+batch_size: 6
+steps: 40000
+val_every: 200
+val_save_every: 200
+# reconstruction loss
+l_pix: 0.5
+l_grad: 0.05
+l_freq: 0.05
+l_perc: 0.10
+freq_cutoff: 0.20
+# GAN
+adv_weight: 1.0e-3
+fm_weight: 10.0
+adv_warmup: 3000

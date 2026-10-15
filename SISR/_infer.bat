@@ -1,1 +1,0 @@
-python infer_sisr_gan.py --ckpt "models/augtest_test_6k.pt" --batch 2 --channels_last --out_ext png --webp_quality 95 --async_save

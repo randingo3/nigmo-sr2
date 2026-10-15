@@ -1,0 +1,19 @@
+# BasicVSR++ x2 (Charbonnier, SPyNet frozen for the first fix_spynet steps).   (was VSR/_train_bvsrpp.bat)
+#   python scripts/train_vsr.py basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml --exp_name NAME --dataset DATA [--pretrained CKPT]
+scale: 2
+propagation_mode: native
+mid_channels: 64
+num_blocks: 7
+T: 12
+batch: 2
+hr_crop: 256
+steps: 200000
+lr: 1.0e-4
+spynet_weights: auto
+spynet_lr_mult: 0.25
+fix_spynet: 5000
+amp: true
+val_every: 500
+val_save_every: 500
+val_crop: 256
+print_every: 10
