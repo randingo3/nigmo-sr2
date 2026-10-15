@@ -154,13 +154,22 @@ Add Filter (including a Temporal group), Controls and Script tabs, and live prev
 - **Export → video training presets** to write a randomizable step preset to
   `vsr/degradation/presets/training.py`.
 
-For the HR-only VSR training pipeline (not wired into a trainer yet):
+**HR-only VSR training** uses the video presets as on-the-fly augmentation. Only `HR/<seq>/` and
+`valHR/<seq>/` folders are needed:
 
-```python
-from nigmo_sr.vsr.degradation import degrade_clip
-lr_frames = degrade_clip(hr_frames, (w // 2, h // 2))          # random preset, params sampled per clip
-lr_frames = degrade_clip(hr_frames, size, preset_name="sd_tape_mpeg2", seed=idx)   # deterministic (val)
+```bash
+python scripts/train_vsr.py gan --config configs/vsr/propvsr_hronly_gan.yaml --exp_name myrun --dataset mydata
 ```
+
+- **One draw per clip.** Each training window gets one random crop and flip shared by all frames.
+  Its LR comes from `degrade_clip`: a random preset (or `--degrade_preset NAME`) with parameters
+  sampled once per clip. With probability `1 - lr_degrade_prob` the LR is a clean bicubic downscale.
+- `--degrade_pad_hr` reflect-pads before degrading, then crops back.
+- Validation reports `[VAL/clean]` and seeded `[VAL/degraded]` results. Each run copies the presets
+  to `video_degrade_presets.py`, and `--save_lr_augs` saves the first LR/HR window.
+- **Using it elsewhere:** the datasets are `vsr.data.HROnlyVSRSeqDataset` / `HROnlyVSRValDataset`,
+  which return the same format as the paired ones. To use the degradation directly:
+  `from nigmo_sr.vsr.degradation import degrade_clip; lr = degrade_clip(hr_frames, (w // 2, h // 2))`.
 
 ## Tests
 
@@ -183,7 +192,7 @@ presets, dataset samples and inference helpers. See `tests/README.md`.
 | `SISR/batchLR.py` | `scripts/batch_infer_sisr.py` |
 | `SISR/checkpoints/extract_G_from_GD.py` | `scripts/extract_generator.py` |
 | `SISR/degradation_modules/image_script_lab.py` | double-click `Image Script Lab.pyw` (or `scripts/degrade_lab.py`) |
-| `VSR/train_vsr_gan.py` | `scripts/train_vsr.py gan` |
+| `VSR/train_vsr_gan.py` | `scripts/train_vsr.py gan` (`--hr_only` for HR-only data) |
 | `VSR/train_basicvsrpp.py` | `scripts/train_vsr.py basicvsrpp` |
 | `VSR/vsr_infer.py`, `vsr_infer_fast.py`, `basicvsrpp_infer_fast.py` | `scripts/infer_vsr.py` |
 | `_*.bat` | `scripts/windows/*.bat` + `configs/` |

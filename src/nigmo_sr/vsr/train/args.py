@@ -82,12 +82,33 @@ def build_gan_parser():
     ap.add_argument('--val_max_save', type=int, default=30)
     ap.add_argument("--val_crop", type=int, default=0, help="HR crop size for validation; 0 = full frame")
     ap.add_argument('--lpips', action='store_true')
+    # HR-only training: LR clips synthesized from HR by video degradation presets
+    g = ap.add_argument_group("HR-only training (LR synthesized by vsr/degradation/presets/training.py)")
+    g.add_argument("--hr_only", action="store_true",
+                   help="train from HR/ and valHR/ sequences only; LR comes from the video degradation presets")
+    g.add_argument("--lr_degrade_prob", type=float, default=1.0,
+                   help="probability a training clip is degraded (else clean bicubic downscale)")
+    g.add_argument("--degrade_preset", type=str, default=None,
+                   help="use one named preset instead of a random preset per clip")
+    g.add_argument("--degrade_pad_hr", type=int, default=0,
+                   help="reflect-pad HR by this many pixels before degrading, then crop back (fewer edge artifacts)")
+    g.add_argument("--hflip_prob", type=float, default=0.5, help="HR-only: horizontal flip probability (whole clip)")
+    g.add_argument("--val_degrade_prob", type=float, default=1.0,
+                   help="HR-only: if > 0, also validate on seeded degraded LR (clean LR is always validated)")
+    g.add_argument("--val_degrade_seed", type=int, default=1234)
+    g.add_argument("--save_lr_augs", action="store_true", help="HR-only: save the first batch's LR/HR windows")
     ap.add_argument("--exp_name", "--expname", dest="exp_name", type=str, default="vsr_gan_exp")
     ap.add_argument("--out_root", type=str, default="checkpoints")
     return ap
 
 
 def validate_gan_args(ap, args):
+    if args.hr_only and args.hr_crop % args.scale:
+        ap.error("--hr_crop must be divisible by --scale for --hr_only.")
+    if args.degrade_preset:
+        from ..degradation import load_training_presets
+        if args.degrade_preset not in load_training_presets():
+            ap.error(f"--degrade_preset {args.degrade_preset!r} is not in vsr/degradation/presets/training.py")
 
     if args.distill and not args.pretrained and not args.resume:
         ap.error("--distill requires --pretrained (unless --resume is being used, in which case distill is ignored).")

@@ -1,0 +1,26 @@
+# PropVSR GAN trained from HR sequences only: LR clips are synthesized on the fly by the
+# video degradation presets in src/nigmo_sr/vsr/degradation/presets/training.py
+# (design them in Video Script Lab -> "Export -> video training presets").
+#   python scripts/train_vsr.py gan --config configs/vsr/propvsr_hronly_gan.yaml --exp_name NAME --dataset DATA
+# Data layout: data/<dataset>/HR/<seq>/*.png and data/<dataset>/valHR/<seq>/*.png (no LR folders needed).
+hr_only: true
+temporal_mode: propagation
+scale: 2
+hr_crop: 256
+T: 5
+batch: 4
+steps: 200000
+amp: true
+num_workers: 6
+# LR synthesis
+lr_degrade_prob: 0.9        # 10% clean bicubic clips keep the model honest on clean input
+degrade_preset: null        # null = a random preset per clip; or a preset name
+degrade_pad_hr: 16
+hflip_prob: 0.5
+save_lr_augs: true
+# validation: clean LR always, plus seeded degraded LR
+val_every: 1000
+val_save_every: 1000
+val_crop: 256
+val_degrade_prob: 1.0
+val_degrade_seed: 1234

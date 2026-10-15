@@ -14,6 +14,7 @@ TRAINERS = {
     "vsr/vsrnet_offset_attn_gan.yaml": "nigmo_sr.vsr.train.gan",
     "vsr/propvsr_causal_gan.yaml": "nigmo_sr.vsr.train.gan",
     "vsr/basicvsrpp_x2.yaml": "nigmo_sr.vsr.train.basicvsrpp",
+    "vsr/propvsr_hronly_gan.yaml": "nigmo_sr.vsr.train.gan",
 }
 
 

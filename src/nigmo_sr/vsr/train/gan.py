@@ -2,8 +2,10 @@
 the causal post-trunk refiner (truncated-BPTT unrolls + temporal discriminator).
 
     nigmo-train-vsr gan --config configs/vsr/vsrnet_offset_attn_gan.yaml --exp_name X --dataset Y
+    nigmo-train-vsr gan --config configs/vsr/propvsr_hronly_gan.yaml --exp_name X --dataset Y   (HR only)
 """
 import os
+import shutil
 import time
 
 import torch
@@ -19,12 +21,24 @@ from ...discriminators import PatchDiscriminator
 from ...losses import CompositeLoss, GTTemporalHighFreqDeltaLoss, TemporalWarpConsistencyLoss
 from ...losses import d_hinge, feature_matching, g_hinge
 from ..archs import PropVSRNet, VSRNet
-from ..data import PairedVSRSeqDataset, ValVSRSequenceLoader
+from ..data import HROnlyVSRSeqDataset, HROnlyVSRValDataset, PairedVSRSeqDataset, ValVSRSequenceLoader
+from ..degradation import training_presets_path
 from ..distill.remap import smart_depth_remap_pretrained
 from .args import build_gan_parser, validate_gan_args
 from .init_weights import load_pretrained_discriminators, load_pretrained_G_flex
 from .temporal import _apply_generator_freeze_policy, _temporal_disc_batch, _training_sequences
 from .validate import validate
+
+
+def _save_lr_window(lr_stack, hr_stack, out_dir, step):
+    """First sample of a batch: LR frames (top, upscaled) over HR frames (bottom)."""
+    import torch.nn.functional as F
+    from ...common.visualize import save_grid
+    lr = torch.stack([x[0] for x in lr_stack])
+    hr = torch.stack([x[0] for x in hr_stack])
+    lr_up = F.interpolate(lr, size=hr.shape[-2:], mode="nearest")
+    save_grid(torch.cat([lr_up, hr]), os.path.join(out_dir, f"lr_hr_window_step{step:06d}.png"), nrow=len(lr_stack))
+    print(f"[hr-only] saved first LR/HR window to {out_dir}")
 
 
 def main(argv=None):
@@ -39,21 +53,37 @@ def main(argv=None):
     dirs = dataset_dirs(args.host, args.data_root, args.dataset, args.colab_root)
     train_hr_root, train_lr_root, val_hr_root, val_lr_root = dirs.hr, dirs.lr, dirs.val_hr, dirs.val_lr
 
-    train_ds = PairedVSRSeqDataset(
-        train_lr_root,
-        train_hr_root,
-        scale=args.scale,
-        hr_crop=args.hr_crop,
-        T=args.T,
-        color_aug=args.color_aug,
-        output_unroll=(args.causal_unroll if args.causal_post else 1))
-    val_ds = ValVSRSequenceLoader(
-        val_lr_root,
-        val_hr_root,
-        scale=args.scale,
-        seq_len=args.seq_len)
+    output_unroll = args.causal_unroll if args.causal_post else 1
+    val_dl_degraded = None
+    if args.hr_only:
+        # LR synthesized from HR clips by the video degradation presets (parameters sampled per clip).
+        train_ds = HROnlyVSRSeqDataset(
+            train_hr_root, scale=args.scale, hr_crop=args.hr_crop, T=args.T, output_unroll=output_unroll,
+            color_aug=args.color_aug, hflip_prob=args.hflip_prob, lr_degrade_prob=args.lr_degrade_prob,
+            degrade_pad_hr=args.degrade_pad_hr, preset_name=args.degrade_preset)
+        val_kw = dict(scale=args.scale, seq_len=args.seq_len, val_crop=args.val_crop, seed=args.val_degrade_seed,
+                      preset_name=args.degrade_preset, degrade_pad_hr=args.degrade_pad_hr)
+        val_ds = HROnlyVSRValDataset(val_hr_root, degrade=False, **val_kw)
+        if args.val_degrade_prob > 0:
+            val_dl_degraded = DataLoader(HROnlyVSRValDataset(val_hr_root, degrade=True, **val_kw),
+                                         batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
+    else:
+        train_ds = PairedVSRSeqDataset(
+            train_lr_root,
+            train_hr_root,
+            scale=args.scale,
+            hr_crop=args.hr_crop,
+            T=args.T,
+            color_aug=args.color_aug,
+            output_unroll=output_unroll)
+        val_ds = ValVSRSequenceLoader(
+            val_lr_root,
+            val_hr_root,
+            scale=args.scale,
+            seq_len=args.seq_len)
 
-    train_dl = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True)
+    train_dl = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, pin_memory=True, drop_last=True,
+                          persistent_workers=args.hr_only and args.num_workers > 0)
     val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
     if args.temporal_mode == "propagation":
@@ -166,6 +196,12 @@ def main(argv=None):
 
     # Archives an existing run folder only for fresh runs (not --resume).
     ckpt_dir = start_experiment(args, log_name="training_log.txt")
+    if args.hr_only:
+        # Snapshot the degradation presets this run trains with.
+        shutil.copy(training_presets_path(), os.path.join(ckpt_dir, "video_degrade_presets.py"))
+        print(f"[hr-only] {len(train_ds)} training windows from {len(train_ds.seqs)} HR sequences | "
+              f"preset={args.degrade_preset or 'random per clip'} | degrade p={args.lr_degrade_prob:g} | "
+              f"pad={args.degrade_pad_hr}")
     if args.causal_post:
         active_bptt = args.causal_unroll if args.causal_bptt == 0 else args.causal_bptt
         print(f'[temporal] causal_unroll={args.causal_unroll} | bptt={active_bptt} | burn_in={args.causal_unroll-active_bptt}')
@@ -186,6 +222,8 @@ def main(argv=None):
             train_iter = iter(train_dl)
             lr_stack, hr_stack = next(train_iter)
 
+        if args.hr_only and args.save_lr_augs and step == start_step + 1:
+            _save_lr_window(lr_stack, hr_stack, os.path.join(ckpt_dir, "LRaugs"), step)
         lr_stack = [x.to(device, non_blocking=True) for x in lr_stack]
         hr_stack = [x.to(device, non_blocking=True) for x in hr_stack]
 
@@ -346,9 +384,17 @@ def main(argv=None):
             v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=save_root, step=step, scale=args.scale,
                                                lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop,
                                                val_max_save=args.val_max_save)
-            msg = f"[VAL] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
+            msg = f"[VAL{'/clean' if args.hr_only else ''}] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
             if v_lpips is not None: msg += f" | LPIPS {v_lpips:.4f}"
             print(msg)
+            if val_dl_degraded is not None:
+                d_root = os.path.join(ckpt_dir, "val_vis_vsr_degraded") if save_root else None
+                d_psnr, d_ssim, d_lpips = validate(G, val_dl_degraded, device, save_root=d_root, step=step,
+                                                   scale=args.scale, lpips_metric=lpips_metric, T=args.T,
+                                                   val_crop=args.val_crop, val_max_save=args.val_max_save)
+                msg = f"[VAL/degraded] step {step} | PSNR {d_psnr:.2f} dB | SSIM {d_ssim:.4f}"
+                if d_lpips is not None: msg += f" | LPIPS {d_lpips:.4f}"
+                print(msg)
             ckpt_path = os.path.join(ckpt_dir, f"vsr_ckpt_step{step:07d}.pt")
             save_ckpt({
                 'G': G.state_dict(),
