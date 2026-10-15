@@ -110,7 +110,9 @@ each run folder.
 
 - Preview a preset: `python -m nigmo_sr.sisr.degradation.preview HR.png -n 25 --preset NAME`
 - Design one interactively with **Image Script Lab**: double-click `Image Script Lab.pyw` in the repo root
-  (or run `python scripts/degrade_lab.py`). It needs only Pillow and numpy, not torch.
+  (or run `python scripts/degrade_lab.py`). It needs only Pillow and numpy, not torch. If the
+  Python that Windows uses for `.pyw` files lacks them, the launcher switches to another installed
+  Python that has them.
   "Save Preset" keeps a filter script in `presets/lab_scripts.py`.
   "Export Stack → training presets" converts it into a randomized step preset in
   `presets/training.py`, which the HR-only trainer samples from.
