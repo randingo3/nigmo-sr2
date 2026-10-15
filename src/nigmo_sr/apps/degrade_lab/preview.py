@@ -35,15 +35,18 @@ class StepCache:
     def clear(self):
         self._items.clear()
 
-    def render(self, src, steps: List[str]):
-        """Returns ``(image, steps_run)``."""
-        start, img = 0, src
+    def longest_prefix(self, src, steps: List[str]):
+        """``(n, output)`` for the longest cached prefix ``steps[:n]`` (``(0, src)`` if none)."""
         for i in range(len(steps), 0, -1):
             key = (id(src), tuple(steps[:i]))
             if key in self._items:
                 self._items.move_to_end(key)
-                start, img = i, self._items[key]
-                break
+                return i, self._items[key]
+        return 0, src
+
+    def render(self, src, steps: List[str]):
+        """Returns ``(image, steps_run)``."""
+        start, img = self.longest_prefix(src, steps)
         for i in range(start, len(steps)):
             img = self.run_step(img, steps[i])
             self._items[(id(src), tuple(steps[:i + 1]))] = img

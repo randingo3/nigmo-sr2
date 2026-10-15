@@ -8,11 +8,58 @@ This is what lets every image degradation filter work on video unchanged:
     clip = mpeg2_compress(clip, qscale=12)                       # temporal: whole clip
 
 Temporal filters take and return a whole ``Clip``.
+
+Per-frame work goes through ``map_frames``: serial by default (training runs one
+clip per DataLoader worker), spread over a thread pool inside ``frame_executor``
+(the Video Script Lab preview), where it can also be cancelled between frames.
 """
 import functools
-from typing import Callable, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Callable, Iterable, List, Optional
 
 from PIL import Image
+
+
+class RenderCancelled(Exception):
+    """Raised between frames when ``frame_executor``'s ``cancelled()`` turns true."""
+
+
+_FRAME_RUNNER: ContextVar = ContextVar("nigmo_frame_runner", default=(None, None))
+
+
+@contextmanager
+def frame_executor(executor=None, cancelled: Optional[Callable[[], bool]] = None):
+    """Run per-frame work in this block on ``executor`` (a ``concurrent.futures`` pool) and
+    raise ``RenderCancelled`` before any frame once ``cancelled()`` is true. Results are
+    identical to the serial path: frames are independent and come back in order."""
+    token = _FRAME_RUNNER.set((executor, cancelled))
+    try:
+        yield
+    finally:
+        _FRAME_RUNNER.reset(token)
+
+
+def check_cancelled():
+    """For temporal filters' own loops: raise ``RenderCancelled`` if the render was superseded."""
+    cancelled = _FRAME_RUNNER.get()[1]
+    if cancelled is not None and cancelled():
+        raise RenderCancelled()
+
+
+def map_frames(fn: Callable, items) -> List:
+    """``[fn(x) for x in items]``, on the ``frame_executor`` pool if one is active."""
+    executor, cancelled = _FRAME_RUNNER.get()
+
+    def run(x):
+        if cancelled is not None and cancelled():
+            raise RenderCancelled()
+        return fn(x)
+
+    items = list(items)
+    if executor is None or len(items) < 2:
+        return [run(x) for x in items]
+    return list(executor.map(run, items))
 
 
 class Clip(list):
@@ -29,15 +76,15 @@ class Clip(list):
         return Clip(f.copy() for f in self)
 
     def map(self, fn: Callable, *args, **kwargs) -> "Clip":
-        return Clip(fn(f, *args, **kwargs) for f in self)
+        return Clip(map_frames(lambda f: fn(f, *args, **kwargs), self))
 
     def filter(self, image_filter) -> "Clip":
-        return Clip(f.filter(image_filter) for f in self)
+        return Clip(map_frames(lambda f: f.filter(image_filter), self))
 
     def resize(self, size, resample=None, *args, **kwargs) -> "Clip":
         if resample is None:
-            return Clip(f.resize(size, *args, **kwargs) for f in self)
-        return Clip(f.resize(size, resample, *args, **kwargs) for f in self)
+            return Clip(map_frames(lambda f: f.resize(size, *args, **kwargs), self))
+        return Clip(map_frames(lambda f: f.resize(size, resample, *args, **kwargs), self))
 
     def __getattr__(self, name):
         # Forward other Image methods/attributes (clip.convert("RGB"), clip.mode, ...).
@@ -48,7 +95,7 @@ class Clip(list):
             return attrs[0]
 
         def per_frame(*args, **kwargs):
-            out = [a(*args, **kwargs) for a in attrs]
+            out = map_frames(lambda a: a(*args, **kwargs), attrs)
             return Clip(out) if all(isinstance(o, Image.Image) for o in out) else out
 
         return per_frame
@@ -64,7 +111,7 @@ def per_frame(fn: Callable) -> Callable:
     @functools.wraps(fn)
     def wrapper(img, *args, **kwargs):
         if isinstance(img, (Clip, list, tuple)):
-            return Clip(fn(f, *args, **kwargs) for f in img)
+            return Clip(map_frames(lambda f: fn(f, *args, **kwargs), img))
         return fn(img, *args, **kwargs)
 
     return wrapper

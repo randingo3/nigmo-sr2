@@ -161,7 +161,10 @@ It needs Pillow, numpy and PyAV (`pip install av`), not torch. It works like Ima
 Add Filter (including a Temporal group), Controls and Script tabs, and live preview. It also lets you:
 
 - open a video or a folder of frames, pick a segment (start, length, preview scale), then scrub or
-  play the before/after;
+  play the before/after. Only that segment is decoded and rendered. Its frames render in parallel,
+  and after a change the frame you're viewing appears first (when no temporal filter comes after
+  the change). Moving a slider again stops the outdated render. For large sources, a 50% preview
+  scale is about 4x faster again;
 - use **Import Image Preset...** to run any Image Script Lab preset on every frame;
 - **Save Preset** to `vsr/degradation/presets/lab_scripts.py`;
 - **Export → video training presets** to write a randomizable step preset to

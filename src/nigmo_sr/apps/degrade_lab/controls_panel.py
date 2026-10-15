@@ -8,6 +8,7 @@ The panel only edits a ``Chain`` and reports what changed through ``on_change``:
 
 The app turns every change into a new script and a preview render.
 """
+import gc
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional
@@ -283,6 +284,10 @@ class ControlsPanel(ttk.Frame):
         for child in self.scroll.inner.winfo_children():
             if child is not self.drop_line:
                 child.destroy()
+        # The old rows' tk variables sit in reference cycles. Free them here on the Tk thread:
+        # if a render thread's allocations triggered the collection instead, Tk would complain
+        # "main thread is not in main loop" (and leak the Tcl variables).
+        gc.collect()
         chain = self.chain
         if chain is None:
             return

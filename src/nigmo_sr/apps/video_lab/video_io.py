@@ -23,6 +23,7 @@ class SourceInfo:
     height: int
     fps: float
     frames: int            # 0 if unknown
+    first_pts: Optional[int] = None   # timestamp of frame 0 (MPEG-PS / raw .m2v don't start at 0)
 
     def describe(self) -> str:
         n = f"{self.frames} frames" if self.frames else "unknown length"
@@ -42,7 +43,8 @@ def probe(path: str) -> SourceInfo:
         s = c.streams.video[0]
         fps = float(s.average_rate or s.guessed_rate or 25)
         n = s.frames or (int(float(c.duration / av.time_base) * fps) if c.duration else 0)
-        return SourceInfo(path, "video", s.codec_context.width, s.codec_context.height, fps, int(n))
+        first_pts = next((f.pts for f in c.decode(s)), None)
+        return SourceInfo(path, "video", s.codec_context.width, s.codec_context.height, fps, int(n), first_pts)
 
 
 def _scaled(img: Image.Image, scale: float) -> Image.Image:
@@ -59,20 +61,39 @@ def read_segment(info: SourceInfo, start: int, count: int, scale: float = 1.0) -
     if info.kind == "frames":
         files = list_images(info.path)[start:start + count]
         return [_scaled(Image.open(p), scale) for p in files]
+    # Seek a little before the target and decode forward. Seeks in some containers (MPEG-PS)
+    # land late, so if the first frame is already past ``start``, retry from further back.
+    for back_seconds in (1.0, 10.0, None):
+        out = _read_video_segment(info, start, count, scale, back_seconds)
+        if out is not None:
+            return out
+    return []
+
+
+def _read_video_segment(info: SourceInfo, start: int, count: int, scale: float,
+                        back_seconds: Optional[float]) -> Optional[List[Image.Image]]:
+    """``None`` if the seek landed after ``start`` (try further back)."""
     import av
     out: List[Image.Image] = []
     with av.open(info.path) as c:
         s = c.streams.video[0]
         s.thread_type = "AUTO"
         tb, fps = s.time_base, Fraction(info.fps).limit_denominator(100000)
-        if start > 0 and tb:
-            c.seek(int(Fraction(start) / fps / tb), stream=s, backward=True, any_frame=False)
+        pts0 = info.first_pts or 0
+        seeked = start > 0 and tb and back_seconds is not None and Fraction(start) / fps > back_seconds
+        if seeked:
+            target = pts0 + int((Fraction(start) / fps - Fraction(back_seconds)) / tb)
+            c.seek(target, stream=s, backward=True, any_frame=False)
         index = None
         for frame in c.decode(s):
             if frame.pts is not None and tb:
-                index = int(round(float(frame.pts * tb * fps)))
+                index = int(round(float((frame.pts - pts0) * tb * fps)))
+            elif seeked:
+                return None  # no timestamps: frames can only be counted from the start
             else:
                 index = 0 if index is None else index + 1
+            if seeked and index > start and not out:
+                return None
             if index < start:
                 continue
             out.append(_scaled(frame.to_image(), scale))

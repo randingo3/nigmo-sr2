@@ -8,18 +8,21 @@ played back. Launch with ``python -m nigmo_sr.apps.video_lab`` or the
 "Video Script Lab.pyw" launcher in the repo root.
 """
 import ast
+import os
 import queue
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from ...vsr.degradation.filter_specs import VIDEO_GROUPS, video_specs_in_group
+from ...vsr.degradation.clip import Clip, RenderCancelled, frame_executor
+from ...vsr.degradation.filter_specs import TEMPORAL_SPECS, VIDEO_GROUPS, video_specs_in_group
 from ...vsr.degradation.presets import lab_scripts_path, training_presets_path
-from ..degrade_lab.chain import Chain, parse_script, to_script
+from ..degrade_lab.chain import Chain, FilterBlock, parse_script, to_script
 from ..degrade_lab.controls_panel import ControlsPanel
 from ..degrade_lab.preset_store import BUILTIN_PRESETS, _read_literal_mapping, _write_all_presets
 from ..degrade_lab.preview import StepCache, linear_steps
@@ -39,6 +42,7 @@ clip = src_clip
 
 out_clip = clip
 """
+TEMPORAL_KEYS = {s.key for s in TEMPORAL_SPECS}
 SCALES = {"100%": 1.0, "75%": 0.75, "50%": 0.5, "25%": 0.25}
 
 
@@ -65,8 +69,15 @@ class VideoApp(tk.Tk):
         self._render_busy = False
         self._render_pending = False
         self._render_queue = queue.Queue()
+        self._render_id = 0                 # job id; messages from older jobs are ignored
+        self._render_cancel = None          # threading.Event of the running job
+        self._preview_frame = None          # (index, image): the viewed frame, rendered ahead of the rest
         self._last_preview_error = None
         self._step_cache = StepCache(max_items=12, run_step=run_video_step)
+        # Frames of a segment are rendered in parallel (identical results, ~4-9x faster).
+        self._frame_pool = ThreadPoolExecutor(max_workers=min(16, os.cpu_count() or 4),
+                                              thread_name_prefix="frames")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.user_presets = self._load_user_presets()
         self._build_ui()
@@ -248,8 +259,10 @@ class VideoApp(tk.Tk):
         if not frames:
             messagebox.showinfo(APP_NAME, "No frames in that range.")
             return
-        self.src_clip, self.out_clip = frames, None
-        self._step_cache.clear()
+        self.src_clip, self.out_clip, self._preview_frame = frames, None, None
+        # A new cache, not clear(): a render of the old segment may still be finishing and would
+        # write into it, keyed by an id() that a later segment could reuse.
+        self._step_cache = StepCache(max_items=12, run_step=run_video_step)
         self.frame_scale.configure(to=max(1, len(frames) - 1))
         self.frame_idx = 0
         self.show_frame(0, fit=True)
@@ -263,8 +276,12 @@ class VideoApp(tk.Tk):
         i = max(0, min(int(i), len(self.src_clip) - 1))
         self.frame_idx = i
         self.src_view.set_image(self.src_clip[i], preserve_view=not fit)
-        if self.out_clip:
+        frame = None
+        if self._preview_frame is not None and self._preview_frame[0] == i:
+            frame = self._preview_frame[1]
+        elif self.out_clip:
             frame = self.out_clip[min(i, len(self.out_clip) - 1)]
+        if frame is not None:
             refit = fit or frame.size != self._out_size  # e.g. a resize was added: fit the new size
             self._out_size = frame.size
             self.out_view.set_image(frame, preserve_view=not refit)
@@ -393,43 +410,88 @@ class VideoApp(tk.Tk):
         if not self.src_clip:
             return
         if self._render_busy:
+            # Stop the running render at its next frame instead of waiting for it to finish.
             self._render_pending = True
+            if self._render_cancel is not None:
+                self._render_cancel.set()
             return
         script = self._script()
-        steps = None
+        steps = temporal = None
         if not self.controls.locked and self.chain.is_linear and script == self._chain_script:
             steps = linear_steps(self.chain)
-        src, cache = self.src_clip, self._step_cache
+            temporal = [b.spec_key in TEMPORAL_KEYS for b in self.chain.blocks
+                        if isinstance(b, FilterBlock) and b.enabled]
+        src, cache, pool, idx = self.src_clip, self._step_cache, self._frame_pool, self.frame_idx
+        self._render_id += 1
+        job, cancel = self._render_id, threading.Event()
+        self._render_cancel = cancel
         self._render_busy = True
         self.status_var.set(f"Rendering {len(src)} frames...")
+        put = self._render_queue.put
+
+        def viewed_frame_first(base, rest):
+            # The frame on screen through the remaining (per-frame) steps, as one pool task
+            # running alongside the full render: it shows up after about one frame's work.
+            t0 = time.perf_counter()
+            with frame_executor(None, cancel.is_set):
+                img = Clip([base[idx]])
+                for expr in rest:
+                    img = run_video_step(img, expr)
+            put(("frame", job, (idx, img[0]), time.perf_counter() - t0, verbose))
 
         def work():
             t0 = time.perf_counter()
             try:
-                if steps is not None:
-                    out, _ = cache.render(src, steps)
-                    captured = ""
-                else:
-                    out, captured = run_video_script(src, script)
-                self._render_queue.put((out, captured, None, time.perf_counter() - t0, verbose))
+                with frame_executor(pool, cancel.is_set):
+                    if steps is not None:
+                        done, base = cache.longest_prefix(src, steps)
+                        rest = steps[done:]
+                        if rest and len(src) > 1 and not any(temporal[done:]) and 0 <= idx < len(base):
+                            pool.submit(viewed_frame_first, base, rest)
+                        out, _ = cache.render(src, steps)
+                        captured = ""
+                    else:
+                        out, captured = run_video_script(src, script)
+                put(("done", job, (out, captured, None), time.perf_counter() - t0, verbose))
+            except RenderCancelled:
+                put(("cancelled", job, None, time.perf_counter() - t0, verbose))
             except Exception:
-                self._render_queue.put((None, "", traceback.format_exc(), time.perf_counter() - t0, verbose))
+                put(("done", job, (None, "", traceback.format_exc()), time.perf_counter() - t0, verbose))
 
         threading.Thread(target=work, daemon=True).start()
         self.after(20, self._poll_render)
 
     def _poll_render(self):
-        try:
-            out, captured, error, seconds, verbose = self._render_queue.get_nowait()
-        except queue.Empty:
-            self.after(20, self._poll_render)
+        while True:
+            try:
+                kind, job, payload, seconds, verbose = self._render_queue.get_nowait()
+            except queue.Empty:
+                break
+            if job != self._render_id:
+                continue  # a superseded job's leftovers (e.g. its early frame)
+            if kind == "frame":
+                if self._render_busy:
+                    self._preview_frame = payload
+                    if payload[0] == self.frame_idx:
+                        self.show_frame(self.frame_idx)
+                    self.status_var.set(f"Frame {payload[0] + 1} ready in {seconds * 1000:.0f} ms; "
+                                        f"rendering the other {len(self.src_clip) - 1}...")
+                continue
+            self._render_busy = False
+            self._render_cancel = None
+            if kind == "done":
+                self._finish_render(*payload, seconds, verbose)
+            if self._render_pending:
+                self._render_pending = False
+                self._render_job = self.after(1, lambda: self._start_render(verbose))
             return
-        self._render_busy = False
-        if self._render_pending:
-            self._render_pending = False
-            self.after(1, lambda: self._start_render(verbose))
+        if self._render_busy:
+            self.after(20, self._poll_render)
+
+    def _finish_render(self, out, captured, error, seconds, verbose):
         if error is None:
             self.out_clip = out
+            self._preview_frame = None
             self.show_frame(self.frame_idx)
             if len(out) != len(self.src_clip):
                 self.log(f"[note] output has {len(out)} frames for {len(self.src_clip)} source frames.\n")
@@ -441,10 +503,17 @@ class VideoApp(tk.Tk):
             if verbose:
                 self.log("[OK] Script executed successfully.\n")
         else:
+            self._preview_frame = None
             self.status_var.set(f"Script failed: {error.strip().splitlines()[-1]}")
             if verbose or error != self._last_preview_error:
                 self.log("[ERROR] Script failed.\n" + error + "\n")
             self._last_preview_error = error
+
+    def _on_close(self):
+        if self._render_cancel is not None:
+            self._render_cancel.set()
+        self._frame_pool.shutdown(wait=False, cancel_futures=True)
+        self.destroy()
 
     # ================================================================== presets
     def _load_user_presets(self):

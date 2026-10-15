@@ -18,7 +18,7 @@ from typing import List
 import numpy as np
 from PIL import Image
 
-from .clip import Clip, as_clip
+from .clip import Clip, as_clip, check_cancelled, map_frames
 
 # --------------------------------------------------------------------------- helpers
 
@@ -100,12 +100,17 @@ def micro_shimmer(
     gh, gw = int(math.ceil(h / scale)) + 2, int(math.ceil(w / scale)) + 2
     a = float(np.clip(persistence, 0.0, 0.95))
     b = math.sqrt(1.0 - a * a)
-    state = None
-    out: List[Image.Image] = []
-    for frame in clip:
+    # The random fields must be drawn in frame order (persistence links each to the previous);
+    # the pixel work per frame is independent, so it goes through map_frames (parallel in the lab).
+    states, state = [], None
+    for _ in clip:
         noise = rng.standard_normal((4, gh, gw)).astype(np.float32)
         g_global = rng.standard_normal(1).astype(np.float32)
         state = (noise, g_global) if state is None else (a * state[0] + b * noise, a * state[1] + b * g_global)
+        states.append(state)
+
+    def shimmer_frame(item):
+        frame, state = item
         fields = [_upsample(state[0][i], h, w) for i in range(3)]
         dx, dy, gain_field = (f / (f.std() + 1e-6) for f in fields)
         gain = 1.0 + float(gain_jitter) * (0.5 * float(state[1][0]) + 0.85 * gain_field)
@@ -122,8 +127,9 @@ def micro_shimmer(
                 ch = rgb[..., c]
                 base = _blur(ch, detail_sigma)
                 res[..., c] = base + gain * _warp(ch - base, dx * amplitude, dy * amplitude)
-        out.append(Image.fromarray(np.clip(np.rint(res), 0, 255).astype(np.uint8), mode="RGB"))
-    return Clip(out)
+        return Image.fromarray(np.clip(np.rint(res), 0, 255).astype(np.uint8), mode="RGB")
+
+    return Clip(map_frames(shimmer_frame, zip(clip, states)))
 
 
 # --------------------------------------------------------------------------- MPEG-2
@@ -175,6 +181,7 @@ def _mpeg2_pyav(frames: List[np.ndarray], opts: dict) -> List[np.ndarray]:
     s.width, s.height, s.pix_fmt = w, h, "yuv420p"
     s.options = opts
     for a in frames:
+        check_cancelled()  # a superseded lab preview stops here instead of encoding the whole clip
         for pkt in s.encode(av.VideoFrame.from_ndarray(a, format="rgb24")):
             out.mux(pkt)
     for pkt in s.encode():
