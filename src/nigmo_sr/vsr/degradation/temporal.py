@@ -165,7 +165,9 @@ def _mpeg2_options(qscale, gop, bframes, motion_est, bitrate_bpp=0.0, me_range=0
 
 def _mpeg2_pyav(frames: List[np.ndarray], opts: dict) -> List[np.ndarray]:
     import av
-    av.logging.set_level(av.logging.ERROR)
+    # FATAL, not ERROR: a bitrate cap underflows the VBV on purpose and libavcodec logs that as an
+    # error on every frame ("rc buffer underflow"). Real failures still raise.
+    av.logging.set_level(av.logging.FATAL)
     h, w = frames[0].shape[:2]
     buf = io.BytesIO()
     out = av.open(buf, "w", format="mpeg2video")

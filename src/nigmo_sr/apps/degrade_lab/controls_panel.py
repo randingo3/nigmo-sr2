@@ -13,6 +13,7 @@ from tkinter import ttk
 from typing import Callable, Dict, List, Optional
 
 from .chain import Chain, FilterBlock
+from .param_tips import HoverTip, tip_lines
 
 ACCENT = "#2f6feb"
 MUTED = "#8a8f98"
@@ -79,7 +80,8 @@ class ParamRow:
     def __init__(self, parent, row: int, block: FilterBlock, spec, notify: Callable[[], None]):
         self.block, self.spec, self.notify = block, spec, notify
         self._busy = False
-        ttk.Label(parent, text=spec.title, style="Param.TLabel").grid(row=row, column=0, sticky="w", padx=(4, 8), pady=2)
+        label = ttk.Label(parent, text=spec.title, style="Param.TLabel")
+        label.grid(row=row, column=0, sticky="w", padx=(4, 8), pady=2)
         value = block.params.get(spec.name, spec.default)
         if spec.kind == "choice":
             self.var = tk.StringVar(value=str(value))
@@ -87,6 +89,8 @@ class ParamRow:
                                state="readonly", width=12)
             box.grid(row=row, column=1, columnspan=2, sticky="w", pady=2)
             box.bind("<<ComboboxSelected>>", self._on_choice)
+            self.tip = HoverTip([label, box], self._tip)
+            box.bind("<ButtonPress>", lambda _e: self.tip.hide(), add="+")  # don't cover the dropdown list
             return
         lo, hi = min(spec.min, float(value)), max(spec.max, float(value))  # never clip an existing value
         self.scale_var = tk.DoubleVar(value=float(value))
@@ -98,12 +102,19 @@ class ParamRow:
         entry.grid(row=row, column=2, sticky="e", padx=(6, 4), pady=2)
         entry.bind("<Return>", self._on_entry)
         entry.bind("<FocusOut>", self._on_entry)
+        self.tip = HoverTip([label, self.scale, entry], self._tip)
+
+    def _tip(self):
+        value = self.block.params.get(self.spec.name, self.spec.default)
+        text = str(value) if self.spec.kind == "choice" else _fmt_value(value, self.spec.step)
+        return tip_lines(self.spec, value, text)
 
     def _on_choice(self, _event=None):
         raw = self.var.get()
         match = next((c for c in self.spec.choices if str(c) == raw), raw)
         self.block.set_param(self.spec.name, match)
         self.notify()
+        self.tip.refresh()
 
     def _on_slide(self, _raw):
         if self._busy:
@@ -116,6 +127,7 @@ class ParamRow:
         self._busy = False
         self.block.set_param(self.spec.name, value)
         self.notify()
+        self.tip.refresh()
 
     def _on_entry(self, _event=None):
         if self._busy:
@@ -142,6 +154,7 @@ class ParamRow:
         if value != self.block.params.get(self.spec.name):
             self.block.set_param(self.spec.name, value)
             self.notify()
+            self.tip.refresh()
 
 
 class BlockWidget(ttk.Frame):

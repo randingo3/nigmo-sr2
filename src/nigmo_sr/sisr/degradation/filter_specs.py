@@ -14,8 +14,10 @@ To make a new filter available in the lab: write it in ``filters.py`` and add
 one ``FilterSpec`` below. ``tests/test_lab_chain.py`` checks that every spec
 matches its function's signature.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
+
+from .param_help import IMAGE_PARAM_HELP, ParamHelp
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,7 @@ class ParamSpec:
     step: float = 0.01
     choices: Tuple = ()
     label: Optional[str] = None
+    help: Optional[ParamHelp] = None   # hover text in the labs (see param_help.py)
 
     @property
     def title(self) -> str:
@@ -112,6 +115,20 @@ FILTER_SPECS: List[FilterSpec] = [
     FilterSpec("resize_for_degrade", "Resize (by factor)", "Resize", "call", "resize_for_degrade",
                (F("scale_factor", 2, 1, 8, 0.25), C("resample", "lanczos", RESAMPLE_CHOICES))),
 ]
+
+
+
+def attach_help(specs: Sequence[FilterSpec], table: Dict[str, Dict[str, ParamHelp]]) -> List[FilterSpec]:
+    """Copies of ``specs`` whose params carry their ``ParamHelp`` from ``table``."""
+    out = []
+    for spec in specs:
+        helps = table.get(spec.key, {})
+        params = tuple(replace(p, help=helps[p.name]) if p.name in helps else p for p in spec.params)
+        out.append(replace(spec, params=params))
+    return out
+
+
+FILTER_SPECS = attach_help(FILTER_SPECS, IMAGE_PARAM_HELP)
 
 SPECS_BY_KEY: Dict[str, FilterSpec] = {s.key: s for s in FILTER_SPECS}
 CALL_SPECS: Dict[str, FilterSpec] = {s.func: s for s in FILTER_SPECS if s.kind == "call"}

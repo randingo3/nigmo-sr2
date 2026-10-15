@@ -7,7 +7,8 @@ chain can be exported to ``presets/training.py``.
 """
 from typing import Dict, List, Tuple
 
-from ...sisr.degradation.filter_specs import FILTER_SPECS, C, F, FilterSpec, I
+from ...sisr.degradation.filter_specs import FILTER_SPECS, C, F, FilterSpec, I, attach_help
+from .param_help import TEMPORAL_PARAM_HELP
 
 TEMPORAL_SPECS: List[FilterSpec] = [
     FilterSpec("micro_shimmer", "Micro Shimmer", "Temporal", "call", "micro_shimmer",
@@ -32,6 +33,8 @@ TEMPORAL_SPECS: List[FilterSpec] = [
                    "errors. A bitrate cap (> 0 bpp; quantizer then unused) is what makes bad motion search "
                    "(zero / small range / high vector penalty) visible."),
 ]
+
+TEMPORAL_SPECS = attach_help(TEMPORAL_SPECS, TEMPORAL_PARAM_HELP)
 
 VIDEO_FILTER_SPECS: List[FilterSpec] = list(FILTER_SPECS) + TEMPORAL_SPECS
 VIDEO_SPECS_BY_KEY: Dict[str, FilterSpec] = {s.key: s for s in VIDEO_FILTER_SPECS}

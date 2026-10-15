@@ -117,7 +117,9 @@ each run folder.
   - **Add Filter** adds any filter from the menu to the end of the chain.
   - The **Controls** tab shows the chain as blocks. Each block has sliders, value boxes and dropdowns.
     Drag a block by its ⠿ handle to reorder it, use its checkbox to switch it on or off, and use
-    ⧉ / ✕ to duplicate or delete it.
+    ⧉ / ✕ to duplicate or delete it. Hover over a parameter to see what it does. The popup highlights
+    what the current value means (the low or high end, or a special value such as 0 = off) and
+    updates as you drag.
   - The **Script** tab shows the same chain as Python. Editing either tab updates the other.
     Commented-out filter lines appear as blocks that are switched off. Comment lines above a filter
     become its label. Any other code is kept verbatim as a "custom code" block.
@@ -126,8 +128,9 @@ each run folder.
   - **Save Preset** keeps the script in `presets/lab_scripts.py`. **Export Stack → training presets**
     converts it into a randomized step preset in `presets/training.py`, which the HR-only trainer
     samples from.
-  - Adding a filter to the lab takes two steps: write the function in `sisr/degradation/filters.py`, then add one
-    `FilterSpec` (slider ranges / choices) in `sisr/degradation/filter_specs.py`.
+  - Adding a filter to the lab takes three steps: write the function in `sisr/degradation/filters.py`, add one
+    `FilterSpec` (slider ranges / choices) in `sisr/degradation/filter_specs.py`, then describe its
+    parameters in `sisr/degradation/param_help.py` (a test checks every parameter has a description).
 
 ## Video degradations
 
