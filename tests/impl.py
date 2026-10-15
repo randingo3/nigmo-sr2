@@ -53,70 +53,74 @@ def vsr_bvsrpp(**kw):
 
 
 def patch_disc(**kw):
-    return _m("sisr_discriminator").PatchDiscriminator(**kw)
+    from nigmo_sr.discriminators import PatchDiscriminator
+    return PatchDiscriminator(**kw)
 
 
 # ----------------------------------------------------------------- losses / metrics
 def sisr_pixel_loss(mode):
-    return _m("sisr_losses").PixelLoss(mode)
+    from nigmo_sr.losses import PixelLoss
+    return PixelLoss(mode)
 
 
 def sisr_gradient_loss(mode):
-    return _m("sisr_losses").GradientLoss(mode)
+    from nigmo_sr.losses import GradientLoss
+    return GradientLoss(mode, variant="xy")
 
 
 def sisr_frequency_loss(cutoff, mode):
-    return _m("sisr_losses").FrequencyLoss(cutoff, mode)
+    from nigmo_sr.losses import FrequencyLoss
+    return FrequencyLoss(cutoff, mode, variant="spectrum")
 
 
 def sisr_composite(**kw):
-    m = _m("sisr_losses")
-    _no_download_vgg(m)
-    return m.CompositeLoss(**kw)
+    from nigmo_sr.losses import CompositeLoss
+    return CompositeLoss(**kw, variant="sisr", perceptual_pretrained=False)
 
 
 def vsr_gradient_loss():
-    return _m("vsr_losses").GradientLoss()
+    from nigmo_sr.losses import GradientLoss
+    return GradientLoss(variant="magnitude")
 
 
 def vsr_frequency_loss(cutoff, mode):
-    return _m("vsr_losses").FrequencyLoss(cutoff, mode)
+    from nigmo_sr.losses import FrequencyLoss
+    return FrequencyLoss(cutoff, mode, variant="highpass")
 
 
 def vsr_composite(**kw):
-    m = _m("vsr_losses")
-    _no_download_vgg(m)
-    return m.CompositeLoss(**kw)
+    from nigmo_sr.losses import CompositeLoss
+    return CompositeLoss(**kw, variant="vsr", perceptual_pretrained=False)
 
 
 def perceptual_loss():
-    m = _m("sisr_losses")
-    _no_download_vgg(m)
-    return m.PerceptualLoss()
+    from nigmo_sr.losses import PerceptualLoss
+    return PerceptualLoss("sisr", pretrained=False)
 
 
 def vsr_perceptual_loss():
-    m = _m("vsr_losses")
-    _no_download_vgg(m)
-    return m.PerceptualLoss()
+    from nigmo_sr.losses import PerceptualLoss
+    return PerceptualLoss("vsr", pretrained=False)
 
 
 def temporal_warp_loss(**kw):
-    return _m("vsr_losses").TemporalWarpConsistencyLoss(**kw)
+    from nigmo_sr.losses import TemporalWarpConsistencyLoss
+    return TemporalWarpConsistencyLoss(**kw)
 
 
 def hf_delta_loss(**kw):
-    return _m("vsr_losses").GTTemporalHighFreqDeltaLoss(**kw)
+    from nigmo_sr.losses import GTTemporalHighFreqDeltaLoss
+    return GTTemporalHighFreqDeltaLoss(**kw)
 
 
 def adversarial():
-    m = _m("gan_losses")
-    return m.d_hinge, m.g_hinge, m.feature_matching
+    from nigmo_sr.losses import d_hinge, feature_matching, g_hinge
+    return d_hinge, g_hinge, feature_matching
 
 
 def fidelity():
-    m = _m("metrics")
-    return m.psnr, m.ssim
+    from nigmo_sr.metrics import psnr, ssim
+    return psnr, ssim
 
 
 # ----------------------------------------------------------------- degradation
