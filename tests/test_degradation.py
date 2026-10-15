@@ -28,6 +28,35 @@ def test_each_training_preset(preset, fixture_store):
     fixture_store.check(f"preset:{preset}", image_md5(out))
 
 
+ALL_OPS = [
+    {"op": "gaussian_blur", "radius": 1.2},
+    {"op": "unsharp_mask", "radius": 1.5, "percent": 220.0, "threshold": 0},
+    {"op": "lighten_bloom", "blur_radius": 1.4, "strength": -3.0},
+    {"op": "echo", "echo_radius": 9, "echo_opacity": 0.6, "darken_opacity": 0.1},
+    {"op": "emboss", "direction": "right", "strength": 0.7},
+    {"op": "directional_halo", "direction": "left", "blur_radius": 1.5, "strength": 0.4},
+    {"op": "resize", "scale_factor": 2, "resample": "bicubic"},
+    {"op": "resize", "size": [40, 30], "resample": "box"},
+    {"op": "chroma", "blur_radius": 2.5, "axis": "v", "shift": -1},
+    {"op": "chroma_overshoot", "edge_threshold": 40, "edge_radius": 3.0, "saturation_boost": 2.5},
+    {"op": "chromatic_aberration", "channel": "g", "axis": "x", "strength": 1.2},
+    {"op": "vertical_smear", "radius": 2},
+    {"op": "horizontal_smear", "radius": 3},
+    {"op": "jpeg", "quality": 37.6},
+]
+
+
+def test_apply_step_every_op(fixture_store):
+    img = _hr(64, seed=9)
+    out = {}
+    for i, step in enumerate(ALL_OPS):
+        res, log = impl.apply_step(img, dict(step))
+        out[f"{i}:{step['op']}"] = {"img": image_md5(res), "log": log}
+    res, log = impl.apply_step(img, {"op": "resize", "scale_factor": 2, "resample": "lanczos"}, out_size=(20, 24))
+    out["resize_out_size"] = {"img": image_md5(res), "log": log}
+    fixture_store.check("apply_step", out)
+
+
 def test_filters(fixture_store):
     f = impl.filters()
     img = _hr(64, seed=5)

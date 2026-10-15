@@ -1,4 +1,136 @@
 {
+ "apply_step": {
+  "0:gaussian_blur": {
+   "img": "b4a082b7efbdaa3a2e95709ad460c38f:64x64",
+   "log": {
+    "ops": [
+     "gaussian_blur(1.2)"
+    ]
+   }
+  },
+  "10:chromatic_aberration": {
+   "img": "e3e10fcf894601fe0feab198da98839a:64x64",
+   "log": {
+    "ops": [
+     "chromatic_aberration(g,x,1.2)"
+    ]
+   }
+  },
+  "11:vertical_smear": {
+   "img": "7d6aa4d06333986097329cc75eac23cd:64x64",
+   "log": {
+    "ops": [
+     "vertical_smear(2)"
+    ]
+   }
+  },
+  "12:horizontal_smear": {
+   "img": "44cb8fb05cd837f057591dd1eaeb7346:64x64",
+   "log": {
+    "ops": [
+     "horizontal_smear(3)"
+    ]
+   }
+  },
+  "13:jpeg": {
+   "img": "cb1166964ae553e4ef9c3c00d96beb06:64x64",
+   "log": {
+    "jpeg_quality": 38,
+    "ops": [
+     "jpeg(38)"
+    ]
+   }
+  },
+  "1:unsharp_mask": {
+   "img": "07654be1c41d5e2d743ad652936ee3be:64x64",
+   "log": {
+    "ops": [
+     "unsharp_mask(1.5,220.0,0)"
+    ]
+   }
+  },
+  "2:lighten_bloom": {
+   "img": "1a4230399b9b9cbf151c88f1a3e7709c:64x64",
+   "log": {
+    "ops": [
+     "lighten_bloom(1.4,-3.0)"
+    ]
+   }
+  },
+  "3:echo": {
+   "img": "041a05061e665f31c66b358b0844305f:64x64",
+   "log": {
+    "ops": [
+     "echo"
+    ]
+   }
+  },
+  "4:emboss": {
+   "img": "6291af75b3ce7f58dc9418f1ed50479d:64x64",
+   "log": {
+    "ops": [
+     "emboss(right,0.7)"
+    ]
+   }
+  },
+  "5:directional_halo": {
+   "img": "c264ffd265488c964e8fbdd95c15db77:64x64",
+   "log": {
+    "ops": [
+     "directional_halo(left)"
+    ]
+   }
+  },
+  "6:resize": {
+   "img": "8ebf24736b2f94e506ad97e0249af8d6:32x32",
+   "log": {
+    "downscale_height": 32,
+    "downscale_width": 32,
+    "ops": [
+     "resize(32x32,bicubic)"
+    ],
+    "resize_resample": "bicubic"
+   }
+  },
+  "7:resize": {
+   "img": "6d3ff3fb0424fea8a6be3201bbe967db:40x30",
+   "log": {
+    "downscale_height": 30,
+    "downscale_width": 40,
+    "ops": [
+     "resize(40x30,box)"
+    ],
+    "resize_resample": "box"
+   }
+  },
+  "8:chroma": {
+   "img": "b4ee26d6f83432555a7255211b2ef539:64x64",
+   "log": {
+    "ops": [
+     "chroma(v,-1)"
+    ]
+   }
+  },
+  "9:chroma_overshoot": {
+   "img": "5772dac6e6bfa9f87907bd56e6b60a38:64x64",
+   "log": {
+    "ops": [
+     "chroma_overshoot(40,3.0,2.5)"
+    ]
+   }
+  },
+  "resize_out_size": {
+   "img": "7fab363b8d485883e8067e2fdc37ffe9:20x24",
+   "log": {
+    "downscale_height": 24,
+    "downscale_width": 20,
+    "ops": [
+     "resize(20x24,lanczos)"
+    ],
+    "resize_resample": "lanczos"
+   }
+  }
+ },
  "degrade_from_hr": {
   "0": "4c75d5e9d00f6124b5574d8cf055ed44:48x48",
   "1": "3ccab3e8f88fef3a047907b22288b6c1:48x48",

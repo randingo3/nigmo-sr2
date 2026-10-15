@@ -148,6 +148,12 @@ def degrade_with_preset(img, size, preset, seed):
         return pipe.degrade_for_sisr(img, size, preset_name=preset)
 
 
+def apply_step(img, step, out_size=None):
+    log = {}
+    out = _m("degradation_modules.random_degrade_wpresets").apply_step(img, step, log, out_size)
+    return out, log
+
+
 def filters():
     return _m("degradation_modules.degrade_filters")
 
