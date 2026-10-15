@@ -35,6 +35,7 @@ src/nigmo_sr/
   vsr/              archs/ (vsrnet/, propvsr/, basicvsrpp/), data/, train/, distill/, inference/
   apps/degrade_lab/ Image Script Lab (Tk GUI for designing degradation presets)
 tests/              regression suite (pytest, CPU, ~15 s)
+Image Script Lab.pyw  double-click launcher for the degradation preset builder
 docs/               restructure plan
 ```
 
@@ -108,7 +109,11 @@ The HR-only trainer synthesizes LR images by sampling a random preset from
 each run folder.
 
 - Preview a preset: `python -m nigmo_sr.sisr.degradation.preview HR.png -n 25 --preset NAME`
-- Design one interactively: `python scripts/degrade_lab.py`, then use "Export Stack → training presets".
+- Design one interactively with **Image Script Lab**: double-click `Image Script Lab.pyw` in the repo root
+  (or run `python scripts/degrade_lab.py`). It needs only Pillow and numpy, not torch.
+  "Save Preset" keeps a filter script in `presets/lab_scripts.py`.
+  "Export Stack → training presets" converts it into a randomized step preset in
+  `presets/training.py`, which the HR-only trainer samples from.
 
 ## Tests
 
@@ -130,7 +135,7 @@ presets, dataset samples and inference helpers. See `tests/README.md`.
 | `SISR/infer_sisr_gan.py`, `infer_sisr_gan_unet.py` | `scripts/infer_sisr.py` |
 | `SISR/batchLR.py` | `scripts/batch_infer_sisr.py` |
 | `SISR/checkpoints/extract_G_from_GD.py` | `scripts/extract_generator.py` |
-| `SISR/degradation_modules/image_script_lab.py` | `scripts/degrade_lab.py` |
+| `SISR/degradation_modules/image_script_lab.py` | double-click `Image Script Lab.pyw` (or `scripts/degrade_lab.py`) |
 | `VSR/train_vsr_gan.py` | `scripts/train_vsr.py gan` |
 | `VSR/train_basicvsrpp.py` | `scripts/train_vsr.py basicvsrpp` |
 | `VSR/vsr_infer.py`, `vsr_infer_fast.py`, `basicvsrpp_infer_fast.py` | `scripts/infer_vsr.py` |
