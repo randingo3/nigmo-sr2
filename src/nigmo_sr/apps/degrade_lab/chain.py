@@ -115,6 +115,23 @@ class Chain:
     def signature(self):
         return (tuple(b.signature() for b in self.blocks), tuple(self.trailing))
 
+    def canonicalize(self):
+        """For linear chains: every filter reads/writes ``img`` and the chain is
+        bracketed by ``img = src_img`` ... ``out_img = img``. Then filters can be
+        added, removed and reordered freely (e.g. a script whose last line is
+        ``out_img = some_filter(img)`` can still get filters appended)."""
+        if not self.is_linear:
+            return self
+        for b in self.blocks:
+            if isinstance(b, FilterBlock):
+                b.target = b.source = "img"
+        roles = [b.role for b in self.blocks if isinstance(b, CodeBlock) and b.enabled]
+        if "source" not in roles:
+            self.blocks.insert(0, CodeBlock("img = src_img", role="source"))
+        if "out" not in roles:
+            self.blocks.append(CodeBlock("out_img = img", role="out"))
+        return self
+
     # ------------------------------------------------------------- edits (indices refer to .visible)
     def _abs(self, visible_index: int) -> int:
         return self.blocks.index(self.visible[visible_index])
@@ -320,7 +337,7 @@ def parse_script(script: str) -> Chain:
                 pending.append(body)
         i += 1
     chain.trailing = pending
-    return chain
+    return chain.canonicalize()
 
 
 # =============================================================== code generation

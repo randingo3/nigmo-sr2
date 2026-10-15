@@ -4,6 +4,9 @@ Launch with ``python -m nigmo_sr.apps.degrade_lab`` (or ``nigmo-degrade-lab``).
 """
 import ast
 import json
+import queue
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -12,6 +15,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image
 
+from ...sisr.degradation.filter_specs import GROUPS, specs_in_group
+from .chain import Chain, parse_script, to_script
+from .controls_panel import ControlsPanel
+from .preview import StepCache, linear_steps
 from .preset_store import (
     ALL_PRESETS_FILE,
     BUILTIN_PRESETS,
@@ -50,10 +57,22 @@ class App(tk.Tk):
         self._preset_load_error = None
         self.user_presets = self._load_user_presets()
 
+        self.chain = Chain()
+        self._last_set_script = None      # text we wrote ourselves (ignored by the modified handler)
+        self._reparse_job = None
+        self._render_job = None
+        self._render_gen = 0
+        self._render_busy = False
+        self._render_pending = False
+        self._render_queue = queue.Queue()
+        self._last_preview_error = None
+        self._step_cache = StepCache()   # touched only by the (single) render worker
+        self._chain_script = None        # script text that self.chain currently represents
+
         self._build_ui()
         self._bind_shortcuts()
         self._load_builtin_presets_into_menu()
-        self.script_text.insert("1.0", DEFAULT_SCRIPT)
+        self._load_script(DEFAULT_SCRIPT)
         self.status_var.set(f"Ready. Custom presets: {ALL_PRESETS_FILE.name}")
         self._update_run_button_state()
         if self._preset_load_error:
@@ -69,9 +88,11 @@ class App(tk.Tk):
 
         ttk.Button(topbar, text="Open Image", command=self.open_image).grid(row=0, column=0, padx=(0, 6))
         ttk.Button(topbar, text="Save Output", command=self.save_output).grid(row=0, column=1, padx=(0, 12))
-        self.run_btn = ttk.Button(topbar, text="Run Script (F5)", command=self.run_script)
-        self.run_btn.grid(row=0, column=2, padx=(0, 6))
-        ttk.Button(topbar, text="Reset Output", command=self.reset_output).grid(row=0, column=3, padx=(0, 12))
+        self.add_btn = ttk.Menubutton(topbar, text="Add Filter")
+        self.add_btn.grid(row=0, column=2, padx=(0, 6))
+        self.add_btn["menu"] = self._build_add_menu(self.add_btn)
+        self.run_btn = ttk.Button(topbar, text="Run (F5)", command=self.run_script)
+        self.run_btn.grid(row=0, column=3, padx=(0, 12))
 
         ttk.Label(topbar, text="Presets:").grid(row=0, column=4, padx=(0, 6))
         self.preset_var = tk.StringVar(value="Choose preset")
@@ -87,11 +108,13 @@ class App(tk.Tk):
             command=self.export_to_degrade_presets,
         ).grid(row=0, column=8, padx=(0, 12))
 
-        self.auto_run_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(topbar, text="Auto-run after typing", variable=self.auto_run_var).grid(row=0, column=9, padx=(0, 12))
+        self.auto_run_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(topbar, text="Live preview", variable=self.auto_run_var,
+                        command=lambda: self.auto_run_var.get() and self.request_render()).grid(row=0, column=9, padx=(0, 12))
 
         ttk.Button(topbar, text="Copy Output → Source", command=self.copy_output_to_source).grid(row=0, column=10, padx=(0, 6))
         ttk.Button(topbar, text="Swap Views", command=self.swap_views).grid(row=0, column=11, padx=(0, 6))
+        ttk.Button(topbar, text="Reset Output", command=self.reset_output).grid(row=0, column=12, padx=(0, 6))
 
         ttk.Label(topbar, text="Image:").grid(row=0, column=20, sticky="e")
         self.file_label_var = tk.StringVar(value="No file loaded")
@@ -105,23 +128,33 @@ class App(tk.Tk):
         editor_frame.rowconfigure(1, weight=1)
         content.add(editor_frame, weight=1)
 
-        ttk.Label(editor_frame, text="Python Filter Script", font=("TkDefaultFont", 10, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(editor_frame, text="Filter Chain", font=("TkDefaultFont", 10, "bold")).grid(row=0, column=0, sticky="w")
 
-        self.script_text = tk.Text(editor_frame, wrap="none", undo=True, font=("Consolas", 11))
-        self.script_text.grid(row=1, column=0, sticky="nsew")
+        self.notebook = ttk.Notebook(editor_frame)
+        self.notebook.grid(row=1, column=0, sticky="nsew")
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+        self.controls = ControlsPanel(self.notebook, on_change=self.on_controls_change)
+        self.notebook.add(self.controls, text="Controls")
+
+        script_tab = ttk.Frame(self.notebook)
+        script_tab.columnconfigure(0, weight=1)
+        script_tab.rowconfigure(0, weight=1)
+        self.notebook.add(script_tab, text="Script")
+        self.script_text = tk.Text(script_tab, wrap="none", undo=True, font=("Consolas", 11))
+        self.script_text.grid(row=0, column=0, sticky="nsew")
         self.script_text.bind("<<Modified>>", self.on_script_modified)
-
-        x_scroll = ttk.Scrollbar(editor_frame, orient="horizontal", command=self.script_text.xview)
-        x_scroll.grid(row=2, column=0, sticky="ew")
-        y_scroll = ttk.Scrollbar(editor_frame, orient="vertical", command=self.script_text.yview)
-        y_scroll.grid(row=1, column=1, sticky="ns")
+        x_scroll = ttk.Scrollbar(script_tab, orient="horizontal", command=self.script_text.xview)
+        x_scroll.grid(row=1, column=0, sticky="ew")
+        y_scroll = ttk.Scrollbar(script_tab, orient="vertical", command=self.script_text.yview)
+        y_scroll.grid(row=0, column=1, sticky="ns")
         self.script_text.configure(xscrollcommand=x_scroll.set, yscrollcommand=y_scroll.set)
 
         helper = ttk.Frame(editor_frame, padding=(0, 6, 0, 0))
-        helper.grid(row=3, column=0, columnspan=2, sticky="ew")
+        helper.grid(row=2, column=0, sticky="ew")
         ttk.Label(
             helper,
-            text=f"Tip: assign the final result to out_img. Custom scripts are stored in {ALL_PRESETS_FILE.name} beside this app.",
+            text="Controls and Script are two views of the same chain; the script is what gets saved.",
         ).pack(anchor="w")
 
         right = ttk.Panedwindow(content, orient="vertical")
@@ -156,7 +189,6 @@ class App(tk.Tk):
         self.status_var = tk.StringVar(value="")
         ttk.Label(statusbar, textvariable=self.status_var).pack(side="left")
 
-        self._auto_run_job = None
 
     def _bind_shortcuts(self):
         self.bind("<Control-o>", lambda _e: self.open_image())
@@ -197,17 +229,14 @@ class App(tk.Tk):
     def on_preset_selected(self, _event=None):
         name = self.preset_var.get()
         if name in BUILTIN_PRESETS:
-            self.script_text.delete("1.0", "end")
-            self.script_text.insert("1.0", BUILTIN_PRESETS[name])
+            self._load_script(BUILTIN_PRESETS[name])
             self.status_var.set(f"Loaded built-in preset: {name}")
         elif name.startswith("User: "):
             key = name.replace("User: ", "", 1)
             script = self.user_presets.get(key)
             if script is not None:
-                self.script_text.delete("1.0", "end")
-                self.script_text.insert("1.0", script)
+                self._load_script(script)
                 self.status_var.set(f"Loaded user preset: {key}")
-        self.script_text.edit_reset()
 
     def save_preset(self):
         script = self.script_text.get("1.0", "end-1c").strip()
@@ -393,13 +422,17 @@ class App(tk.Tk):
             self.status_var.set(f"Deleted preset: {key}")
 
     def on_script_modified(self, _event=None):
-        if self.script_text.edit_modified():
-            self._update_run_button_state()
-            if self.auto_run_var.get() and self.src_img is not None:
-                if self._auto_run_job is not None:
-                    self.after_cancel(self._auto_run_job)
-                self._auto_run_job = self.after(500, self.run_script)
-            self.script_text.edit_modified(False)
+        if not self.script_text.edit_modified():
+            return
+        self.script_text.edit_modified(False)
+        self._update_run_button_state()
+        if self._script() == self._last_set_script:
+            return  # our own update from the Controls tab
+        # The user typed in the Script tab: refresh the controls (and preview) once they pause.
+        if self._reparse_job is not None:
+            self.after_cancel(self._reparse_job)
+        self._reparse_job = self.after(400, self._reparse_from_script)
+        self.request_render(delay_ms=500)
 
     def _update_run_button_state(self):
         try:
@@ -422,6 +455,7 @@ class App(tk.Tk):
             self.out_view.set_image(self.out_img)
             self.status_var.set(f"Opened image: {Path(path).name}")
             self.log(f"Opened: {path}\n")
+            self.request_render()
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"Could not open image.\n\n{exc}")
 
@@ -499,22 +533,155 @@ class App(tk.Tk):
             messagebox.showinfo(APP_NAME, "Enter a script first.")
             return
 
-        try:
-            out_img, captured = self.execute_user_script(self.src_img, script)
-            self.out_img = out_img
-            self.out_view.set_image(self.out_img, preserve_view=True)
-            self.status_var.set("Script executed successfully.")
-            if captured.strip():
-                self.log(captured)
-            self.log("[OK] Script executed successfully.\n")
-        except Exception:
-            tb = traceback.format_exc()
-            self.status_var.set("Script failed. See log for details.")
-            self.log("[ERROR] Script failed.\n")
-            self.log(tb + "\n")
+        self._last_preview_error = None
+        self.request_render(delay_ms=0, verbose=True)
 
     def execute_user_script(self, src_img, script):
         return run_user_script(src_img, script)
+
+    # ------------------------------------------------------------------ script <-> controls
+    def _script(self) -> str:
+        return self.script_text.get("1.0", "end-1c")
+
+    def _set_script_text(self, text: str):
+        """Replace the script (one undo step) without triggering a re-parse."""
+        if text == self._script():
+            return
+        self._last_set_script = text
+        self.script_text.edit_separator()
+        self.script_text.delete("1.0", "end")
+        self.script_text.insert("1.0", text)
+        self.script_text.edit_separator()
+
+    def _load_script(self, text: str):
+        """Load a whole new script (preset, default) and show it in both tabs."""
+        self._set_script_text(text)
+        self.script_text.edit_reset()
+        self._reparse_from_script(fresh=True)
+        self.request_render()
+
+    def _reparse_from_script(self, fresh: bool = False):
+        self._reparse_job = None
+        try:
+            chain = parse_script(self._script())
+        except SyntaxError as exc:
+            self.controls.show_error(
+                f"The script has a syntax error on line {exc.lineno}: {exc.msg}. "
+                "Controls are paused until it's fixed in the Script tab.")
+            return
+        previous = None if fresh else self.chain
+        self.chain = chain
+        self._chain_script = self._script()
+        self.controls.set_chain(chain, keep_layout_from=previous)
+
+    def _on_tab_changed(self, _event=None):
+        if self._reparse_job is not None:  # switching to Controls right after typing
+            self.after_cancel(self._reparse_job)
+            self._reparse_from_script()
+
+    def on_controls_change(self, kind: str):
+        text = to_script(self.chain)
+        self._set_script_text(text)
+        self._chain_script = text
+        self.request_render(delay_ms=0 if kind == "param" else 30)
+
+    def _build_add_menu(self, parent):
+        menu = tk.Menu(parent, tearoff=False)
+        for group in GROUPS:
+            sub = tk.Menu(menu, tearoff=False)
+            for spec in specs_in_group(group):
+                sub.add_command(label=spec.label, command=lambda k=spec.key: self.add_filter(k))
+            menu.add_cascade(label=group, menu=sub)
+        return menu
+
+    def add_filter(self, spec_key: str):
+        if self.controls.locked:
+            messagebox.showinfo(APP_NAME, "Fix the syntax error in the Script tab first.")
+            return
+        overrides = None
+        if spec_key == "resize" and self.src_img is not None:
+            w, h = self.src_img.size
+            overrides = {"width": max(1, w // 2), "height": max(1, h // 2)}
+        block = self.chain.add_filter(spec_key, overrides)
+        self.controls.rebuild()
+        self.notebook.select(self.controls)
+        self.controls.scroll_to_end()
+        self.on_controls_change("structure")
+        self.status_var.set(f"Added {block.spec.label}.")
+
+    # ------------------------------------------------------------------ live preview
+    def request_render(self, delay_ms: int = 60, verbose: bool = False):
+        """Re-render the output soon. Renders run on a worker thread; while one is
+        running, only the newest script is rendered next (stale results are dropped)."""
+        if self.src_img is None:
+            return
+        if not verbose and not self.auto_run_var.get():
+            return
+        if self._render_job is not None:
+            self.after_cancel(self._render_job)
+        self._render_job = self.after(delay_ms, lambda: self._start_render(verbose))
+
+    def _start_render(self, verbose: bool = False):
+        self._render_job = None
+        if self.src_img is None:
+            return
+        if self._render_busy:
+            self._render_pending = True
+            return
+        script = self._script()
+        if not script.strip():
+            return
+        self._render_gen += 1
+        gen, src = self._render_gen, self.src_img
+        self._render_busy = True
+        # Linear chain in sync with the script: re-run only the steps after the change.
+        steps = None
+        if not self.controls.locked and self.chain.is_linear and script == self._chain_script:
+            steps = linear_steps(self.chain)
+        cache = self._step_cache
+
+        def work():
+            t0 = time.perf_counter()
+            try:
+                if steps is not None:
+                    out, _ran = cache.render(src, steps)
+                    captured = ""
+                else:
+                    out, captured = run_user_script(src, script)
+                self._render_queue.put((gen, out, captured, None, time.perf_counter() - t0, verbose))
+            except Exception:
+                self._render_queue.put((gen, None, "", traceback.format_exc(), time.perf_counter() - t0, verbose))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(15, self._poll_render)
+
+    def _poll_render(self):
+        try:
+            gen, out, captured, error, seconds, verbose = self._render_queue.get_nowait()
+        except queue.Empty:
+            self.after(15, self._poll_render)
+            return
+        self._render_busy = False
+        if self._render_pending:
+            # Settings changed while rendering (e.g. a slider being dragged): show this
+            # result now so the preview keeps moving, then render the newest settings.
+            self._render_pending = False
+            self.after(1, lambda: self._start_render(verbose))
+        if error is None:
+            self.out_img = out
+            self.out_view.set_image(out, preserve_view=True)
+            self.status_var.set(f"Preview updated in {seconds * 1000:.0f} ms.")
+            self._last_preview_error = None
+            if captured.strip():
+                self.log(captured)
+            if verbose:
+                self.log("[OK] Script executed successfully.\n")
+        else:
+            last_line = error.strip().splitlines()[-1]
+            self.status_var.set(f"Script failed: {last_line}")
+            if verbose or error != self._last_preview_error:
+                self.log("[ERROR] Script failed.\n" + error + "\n")
+            self._last_preview_error = error
 
 
 def main():

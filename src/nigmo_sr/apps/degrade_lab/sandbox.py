@@ -5,7 +5,6 @@ must assign ``out_img`` (or define ``process(src_img)``).
 """
 import io
 import random
-from contextlib import redirect_stderr, redirect_stdout
 
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, ImageStat
 
@@ -87,16 +86,22 @@ def run_user_script(src_img, script):
         "Exception": Exception,
     }
 
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    code = compile(script, "<image-script>", "exec")
-    with redirect_stdout(stdout), redirect_stderr(stderr):
-        # One namespace for globals and locals, so functions defined in the script
-        # (e.g. process(src_img)) can see the filters and Pillow modules too.
-        local_ns["__builtins__"] = allowed_builtins
-        exec(code, local_ns)
+    # Capture the script's print() output per call (not by redirecting sys.stdout,
+    # which is process-wide and would swallow other threads' output during live preview).
+    captured_io = io.StringIO()
 
-    captured = stdout.getvalue() + stderr.getvalue()
+    def script_print(*args, **kwargs):
+        kwargs.pop("file", None)
+        print(*args, file=captured_io, **kwargs)
+
+    allowed_builtins["print"] = script_print
+    code = compile(script, "<image-script>", "exec")
+    # One namespace for globals and locals, so functions defined in the script
+    # (e.g. process(src_img)) can see the filters and Pillow modules too.
+    local_ns["__builtins__"] = allowed_builtins
+    exec(code, local_ns)
+
+    captured = captured_io.getvalue()
 
     out_img = local_ns.get("out_img")
     if out_img is None and callable(local_ns.get("process")):

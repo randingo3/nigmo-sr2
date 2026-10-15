@@ -113,9 +113,20 @@ each run folder.
   (or run `python scripts/degrade_lab.py`). It needs only Pillow and numpy, not torch. If the
   Python that Windows uses for `.pyw` files lacks them, the launcher switches to another installed
   Python that has them.
-  "Save Preset" keeps a filter script in `presets/lab_scripts.py`.
-  "Export Stack → training presets" converts it into a randomized step preset in
-  `presets/training.py`, which the HR-only trainer samples from.
+  - **Add Filter** adds any filter from the menu to the end of the chain.
+  - The **Controls** tab shows the chain as blocks. Each block has sliders, value boxes and dropdowns.
+    Drag a block by its ⠿ handle to reorder it, use its checkbox to switch it on or off, and use
+    ⧉ / ✕ to duplicate or delete it.
+  - The **Script** tab shows the same chain as Python. Editing either tab updates the other.
+    Commented-out filter lines appear as blocks that are switched off. Comment lines above a filter
+    become its label. Any other code is kept verbatim as a "custom code" block.
+  - **Live preview** re-renders as you edit. For plain filter chains, each filter's output is cached,
+    so a change only re-runs that filter and the ones after it.
+  - **Save Preset** keeps the script in `presets/lab_scripts.py`. **Export Stack → training presets**
+    converts it into a randomized step preset in `presets/training.py`, which the HR-only trainer
+    samples from.
+  - Adding a filter to the lab takes two steps: write the function in `sisr/degradation/filters.py`, then add one
+    `FilterSpec` (slider ranges / choices) in `sisr/degradation/filter_specs.py`.
 
 ## Tests
 

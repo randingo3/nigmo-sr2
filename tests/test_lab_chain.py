@@ -148,3 +148,43 @@ def test_every_spec_can_be_added_and_run():
         assert isinstance(c.visible[0], FilterBlock)
         out, _ = run_user_script(img, to_script(c))
         assert isinstance(out, Image.Image), spec.key
+
+
+def test_filter_added_after_an_out_img_filter_is_applied():
+    # extreme1-style ending: the last filter writes straight to out_img
+    script = "img = src_img\nimg = jpeg_roundtrip(img, quality=40)\nout_img = img.filter(ImageFilter.GaussianBlur(radius=1))\n"
+    c = parse_script(script)
+    assert c.is_linear
+    c.add_filter("vertical_smear", {"radius": 3})
+    text = to_script(c)
+    assert text.strip().endswith("out_img = img")
+    img = _img()
+    expected, _ = run_user_script(img, script.replace("out_img = img.filter", "img = img.filter") + "out_img = vertical_smear(img, radius=3)\n")
+    assert image_md5(run_user_script(img, text)[0]) == image_md5(expected)
+
+
+def test_script_print_is_captured_per_call():
+    out, captured = run_user_script(_img(), "print('hello', 3)\nout_img = src_img\n")
+    assert captured == "hello 3\n"
+
+
+@pytest.mark.parametrize("name", sorted(n for n in ALL_SCRIPTS if parse_script(ALL_SCRIPTS[n]).is_linear))
+def test_incremental_preview_matches_full_render(name):
+    from nigmo_sr.apps.degrade_lab.preview import StepCache, linear_steps
+    c = parse_script(ALL_SCRIPTS[name])
+    img, cache = _img(), StepCache()
+    full, _ = run_user_script(img, to_script(c))
+    first, ran = cache.render(img, linear_steps(c))
+    assert image_md5(first) == image_md5(full) and ran == len(linear_steps(c))
+    blocks = [b for b in c.visible if isinstance(b, FilterBlock) and b.enabled]
+    if blocks:  # tweak the last filter: only that step re-runs, result still exact
+        last = blocks[-1]
+        p = last.spec.params[0]
+        cur = last.params[p.name]
+        new = next(ch for ch in p.choices if ch != cur) if p.kind == "choice" else (p.max if cur != p.max else p.min)
+        last.set_param(p.name, new)
+        if last.spec_key == "resize":
+            last.set_param("width", 40)
+        again, ran = cache.render(img, linear_steps(c))
+        assert ran == 1
+        assert image_md5(again) == image_md5(run_user_script(img, to_script(c))[0])
