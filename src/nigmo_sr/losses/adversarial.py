@@ -1,5 +1,4 @@
 """Hinge GAN losses and discriminator feature matching."""
-import torch
 import torch.nn.functional as F
 
 def d_hinge(real_logits, fake_logits):

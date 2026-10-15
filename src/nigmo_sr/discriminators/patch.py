@@ -1,5 +1,4 @@
 """Spectral-norm PatchGAN discriminator (spatial: in_ch=3, temporal triplets: in_ch=9)."""
-import torch
 import torch.nn as nn
 from torch.nn.utils import spectral_norm as SN
 

@@ -9,7 +9,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..common.flow import flow_warp
 
 
 class _LRFlow(nn.Module):
@@ -26,9 +25,16 @@ class _LRFlow(nn.Module):
         return self.net(torch.cat([a, b], dim=1))
 
 
+# Grid kept in float32 on purpose (see vsrnet/align.py) - not common.flow.flow_warp.
 def _warp(img, flow):
-    """Pixel-unit warp with border padding, clamped to the image range."""
-    return torch.clamp(flow_warp(img, flow, padding_mode="border"), 0, 1)
+    B,C,H,W = img.shape
+    yy, xx = torch.meshgrid(torch.linspace(-1,1,H, device=img.device),
+                            torch.linspace(-1,1,W, device=img.device), indexing='ij')
+    base = torch.stack((xx, yy), dim=-1).unsqueeze(0).repeat(B,1,1,1)
+    dx = flow[:,0:1] * (2.0 / max(W-1,1))
+    dy = flow[:,1:2] * (2.0 / max(H-1,1))
+    grid = torch.stack((base[...,0] + dx.squeeze(1), base[...,1] + dy.squeeze(1)), dim=-1)
+    return torch.clamp(F.grid_sample(img, grid, mode='bilinear', align_corners=True, padding_mode='border'), 0, 1)
 
 class TemporalWarpConsistencyLoss(nn.Module):
     def __init__(self, scale=2, hp_weight=1.0, eps=1e-3):

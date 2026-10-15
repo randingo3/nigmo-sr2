@@ -27,29 +27,38 @@ def _no_download_vgg(module):
 
 # ----------------------------------------------------------------- archs
 def sisr_edsr(**kw):
-    return _m("sisr_model").EDSRLite(**kw)
+    from nigmo_sr.sisr.archs import EDSRLite
+    return EDSRLite(**kw)
 
 
 def sisr_unet(preset, scale):
-    m = _m("sisr_model")
-    args = SimpleNamespace(arch="blindsr_unet", model_preset=preset, scale=scale)
-    return m.make_generator(args)
+    from nigmo_sr.sisr.archs import make_generator
+    return make_generator(SimpleNamespace(arch="blindsr_unet", model_preset=preset, scale=scale))
 
 
 def sisr_make_generator(args):
-    return _m("sisr_model").make_generator(args)
+    from nigmo_sr.sisr.archs import make_generator
+    return make_generator(args)
 
 
 def vsr_vsrnet(**kw):
-    return _m("vsr_model").VSRNet(**kw)
+    from nigmo_sr.vsr.archs import VSRNet
+    return VSRNet(**kw)
 
 
 def vsr_propvsr(**kw):
-    return _m("vsr_model").PropVSRNet(**kw)
+    from nigmo_sr.vsr.archs import PropVSRNet
+    return PropVSRNet(**kw)
 
 
 def vsr_bvsrpp(**kw):
-    return _m("basicvsrpp_model").BasicVSRPlusPlusRepo(**kw)
+    from nigmo_sr.vsr.archs import BasicVSRPP
+    return BasicVSRPP(**kw)
+
+
+def vsr_build_from_checkpoint(obj, overrides=None):
+    from nigmo_sr.vsr.archs import build_from_checkpoint
+    return build_from_checkpoint(obj, overrides)
 
 
 def patch_disc(**kw):
@@ -191,11 +200,18 @@ def sisr_forward_tiled(G, img, **kw):
 
 
 def sisr_infer_arch(state_dict):
-    return _m("infer_sisr_gan_unet").infer_arch_and_config(state_dict)
+    from nigmo_sr.sisr.archs import infer_arch_and_config
+    return infer_arch_and_config(state_dict)
+
+
+def sisr_build_from_checkpoint(obj, force_arch="auto"):
+    from nigmo_sr.sisr.archs import build_from_checkpoint
+    return build_from_checkpoint(obj, force_arch)
 
 
 def vsr_stream(model, frames, **kw):
-    return _m("vsr_infer_fast").stream_sequence_SR_fast(model, frames, **kw)
+    from nigmo_sr.vsr.inference.sliding import stream_sequence_SR_fast
+    return stream_sequence_SR_fast(model, frames, **kw)
 
 
 def bvsrpp_chunked(model, frames, **kw):
@@ -211,4 +227,5 @@ def smart_depth_remap(G, path):
 
 
 def bvsrpp_load_pretrained_flexible(model, obj):
-    return _m("basicvsrpp_model").load_pretrained_flexible(model, obj)
+    from nigmo_sr.vsr.archs.basicvsrpp import load_pretrained_flexible
+    return load_pretrained_flexible(model, obj)
