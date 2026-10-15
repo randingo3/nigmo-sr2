@@ -24,7 +24,7 @@ def _looks_like_sisr(sd_keys):
 
 
 def load_sisr_into_vsr(G, path, device):
-    """Lean SISR→VSR loader: head->feat.0, body->trunk, upsample->ups, tail->tail."""
+    """Lean SISR->VSR loader: head->feat.0, body->trunk, upsample->ups, tail->tail."""
     obj = torch.load(path, map_location=device)
     sisr = _strip_module(_extract_g_state(obj))
     gsd  = G.state_dict()
@@ -65,7 +65,7 @@ def load_sisr_into_vsr(G, path, device):
             mapped[dk] = sisr[sk]
 
     missing, unexpected = G.load_state_dict(mapped, strict=False)
-    print(f"[SISR→VSR] copied {len(mapped)} tensors | missing={len(missing)} | unexpected={len(unexpected)}")
+    print(f"[SISR->VSR] copied {len(mapped)} tensors | missing={len(missing)} | unexpected={len(unexpected)}")
 
 
 def load_pretrained_G_flex(G, path, device):
@@ -76,7 +76,7 @@ def load_pretrained_G_flex(G, path, device):
     # original VSR-first check swallow them (partial load, mapping never ran).
     if _looks_like_sisr(keys) and not any(k.startswith("feat.") for k in keys):
         load_sisr_into_vsr(G, path, device)
-        print(f"[pretrained][SISR→VSR] mapped from {os.path.basename(path)}")
+        print(f"[pretrained][SISR->VSR] mapped from {os.path.basename(path)}")
     elif _looks_like_vsr(keys):
         inc = G.load_state_dict(sd, strict=False)
         print(f"[pretrained][VSR] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")

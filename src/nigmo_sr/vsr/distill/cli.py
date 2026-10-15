@@ -10,12 +10,14 @@ import sys
 import torch
 
 from ...common.checkpoint import load_checkpoint
+from ...common.log import ensure_console_safe
 from ..archs import resolve_config
 from .kd import distill_propvsr
 from .remap import infer_trunk_depth, load_generator_state
 
 
 def main(argv=None):
+    ensure_console_safe()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--weights", required=True, help="teacher PropVSR checkpoint (any format)")
     ap.add_argument("--student_blocks", type=int, required=True)

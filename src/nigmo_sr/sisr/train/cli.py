@@ -17,6 +17,8 @@ MODES = {
 
 
 def main(argv=None):
+    from ...common.log import ensure_console_safe
+    ensure_console_safe()
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help") or argv[0] not in MODES:
         print(__doc__)

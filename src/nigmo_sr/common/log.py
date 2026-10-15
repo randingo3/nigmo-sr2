@@ -4,13 +4,29 @@ import sys
 from datetime import datetime
 
 
+def ensure_console_safe():
+    """Never crash on a character the console encoding can't represent
+    (e.g. cp1252 when output is redirected on Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        inner = getattr(stream, "stream", stream)
+        if hasattr(inner, "reconfigure"):
+            try:
+                inner.reconfigure(errors="backslashreplace")
+            except Exception:
+                pass
+
+
 class TeeLogger:
     def __init__(self, stream, log_file):
         self.stream = stream
         self.log_file = log_file
 
     def write(self, data):
-        self.stream.write(data)
+        try:
+            self.stream.write(data)
+        except UnicodeEncodeError:
+            enc = getattr(self.stream, "encoding", None) or "ascii"
+            self.stream.write(data.encode(enc, "backslashreplace").decode(enc))
         self.log_file.write(data)
 
     def flush(self):

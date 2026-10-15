@@ -13,6 +13,7 @@ import sys
 import torch
 
 from ...common.image_io import is_image
+from ...common.log import ensure_console_safe
 from ...common.runtime import maybe_compile_model
 from ...common.video_io import is_video
 from .loader import DistillOptions, load_vsr_model
@@ -73,6 +74,7 @@ def build_parser():
 
 
 def main(argv=None):
+    ensure_console_safe()
     args = build_parser().parse_args(argv)
     device = torch.device("cuda" if torch.cuda.is_available() and args.device == "cuda" else "cpu")
     if args.precision == "bf16" and device.type == "cuda" and not torch.cuda.is_bf16_supported():

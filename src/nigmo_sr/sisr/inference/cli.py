@@ -10,6 +10,7 @@ import sys
 import torch
 
 from ...common.image_io import list_dirs
+from ...common.log import ensure_console_safe
 from .loader import load_generator, prepare_for_inference
 from .runner import RunOptions, run_folder
 
@@ -46,6 +47,7 @@ def _setup(args):
 
 
 def main(argv=None):
+    ensure_console_safe()
     ap = argparse.ArgumentParser(description="Super-resolve a folder of images.")
     ap.add_argument("--lr_dir", type=str, default="LR")
     ap.add_argument("--out_dir", type=str, default="results")
@@ -59,6 +61,7 @@ def main(argv=None):
 
 
 def batch_main(argv=None):
+    ensure_console_safe()
     ap = argparse.ArgumentParser(description="Super-resolve every subfolder of --lr_root into --out_root/<name>.")
     ap.add_argument("--lr_root", type=str, default="LR")
     ap.add_argument("--out_root", type=str, default="results")
