@@ -72,12 +72,12 @@ def _read_literal_mapping(path, variable_name):
     return {}
 
 
-def _write_all_presets(path, presets):
+def _write_all_presets(path, presets, app_name="Image Script Lab"):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        '"""Custom presets saved by Image Script Lab.\n\n',
-        "The values are executable Image Script Lab filter scripts. This file is read\n",
+        f'"""Custom presets saved by {app_name}.\n\n',
+        f"The values are executable {app_name} filter scripts. This file is read\n",
         "when the app opens and is safe to edit while the app is closed.\n",
         '"""\n\n',
         "APP_PRESETS = {\n",

@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-video = ["opencv-python"]
+video = ["opencv-python", "av"]
 lpips = ["lpips"]
 dev = ["pytest"]
 
@@ -28,6 +28,7 @@ nigmo-infer-sisr = "nigmo_sr.sisr.inference.cli:main"
 nigmo-infer-vsr = "nigmo_sr.vsr.inference.cli:main"
 nigmo-distill-vsr = "nigmo_sr.vsr.distill.cli:main"
 nigmo-degrade-lab = "nigmo_sr.apps.degrade_lab.__main__:main"
+nigmo-video-lab = "nigmo_sr.apps.video_lab.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

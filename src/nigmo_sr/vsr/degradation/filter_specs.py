@@ -20,7 +20,7 @@ TEMPORAL_SPECS: List[FilterSpec] = [
                 I("seed", 0, 0, 9999, label="seed")),
                doc="Fine detail jitters and flickers between frames while flat areas stay stable."),
     FilterSpec("mpeg2", "MPEG-2 Compression", "Temporal", "call", "mpeg2_compress",
-               (I("qscale", 8, 1, 31, label="quantizer (1 best, 31 worst)"),
+               (I("qscale", 8, 1, 31, label="quantizer (1-31)"),
                 I("gop", 12, 1, 60, label="GOP length"),
                 I("bframes", 2, 0, 4, label="B-frames"),
                 C("motion_est", "epzs", ("epzs", "xone", "zero"), label="motion search")),

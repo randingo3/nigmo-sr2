@@ -12,7 +12,7 @@ synthetic degradation tooling, as one installable package (`nigmo_sr`).
 
 ```bash
 pip install -e .            # core (torch, torchvision, numpy, pillow, pyyaml)
-pip install -e .[video]     # + opencv for video inference / distillation
+pip install -e .[video]     # + opencv / PyAV for video inference, distillation, video degradations
 pip install -e .[lpips,dev] # + LPIPS metric, pytest
 ```
 
@@ -35,7 +35,8 @@ src/nigmo_sr/
   vsr/              archs/ (vsrnet/, propvsr/, basicvsrpp/), data/, train/, distill/, inference/
   apps/degrade_lab/ Image Script Lab (Tk GUI for designing degradation presets)
 tests/              regression suite (pytest, CPU, ~15 s)
-Image Script Lab.pyw  double-click launcher for the degradation preset builder
+Image Script Lab.pyw  double-click launcher: image degradation preset builder
+Video Script Lab.pyw  double-click launcher: video degradation preset builder
 docs/               restructure plan
 ```
 
@@ -127,6 +128,39 @@ each run folder.
     samples from.
   - Adding a filter to the lab takes two steps: write the function in `sisr/degradation/filters.py`, then add one
     `FilterSpec` (slider ranges / choices) in `sisr/degradation/filter_specs.py`.
+
+## Video degradations
+
+Video degradation lives in `src/nigmo_sr/vsr/degradation/`. A clip is a list of frames. **Every image
+filter works on video** and is applied to each frame. **Temporal filters** see the whole clip:
+
+- **Micro Shimmer**: fine detail jitters and flickers from frame to frame while flat areas stay
+  stable, as with old telecined, oversharpened or badly scaled video. It works by re-adding the detail
+  band each frame with a smooth random sub-pixel displacement and a gain flicker. *Persistence* sets
+  how fast it changes.
+- **MPEG-2 Compression**: a real MPEG-2 encode/decode through libavcodec (PyAV, with an ffmpeg-CLI
+  fallback). It produces genuine blocking, mosquito noise, GOP pulsing and motion-compensation errors.
+  *Motion search = zero* deliberately breaks motion compensation. It takes about 15–30 ms per
+  16-frame 256×256 clip, so it is usable as a training-time augmentation.
+
+**Video Script Lab**: double-click `Video Script Lab.pyw` (or run `python scripts/video_lab.py`).
+It needs Pillow, numpy and PyAV (`pip install av`), not torch. It works like Image Script Lab, with
+Add Filter (including a Temporal group), Controls and Script tabs, and live preview. It also lets you:
+
+- open a video or a folder of frames, pick a segment (start, length, preview scale), then scrub or
+  play the before/after;
+- use **Import Image Preset...** to run any Image Script Lab preset on every frame;
+- **Save Preset** to `vsr/degradation/presets/lab_scripts.py`;
+- **Export → video training presets** to write a randomizable step preset to
+  `vsr/degradation/presets/training.py`.
+
+For the HR-only VSR training pipeline (not wired into a trainer yet):
+
+```python
+from nigmo_sr.vsr.degradation import degrade_clip
+lr_frames = degrade_clip(hr_frames, (w // 2, h // 2))          # random preset, params sampled per clip
+lr_frames = degrade_clip(hr_frames, size, preset_name="sd_tape_mpeg2", seed=idx)   # deterministic (val)
+```
 
 ## Tests
 
