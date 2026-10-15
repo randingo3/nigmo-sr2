@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nigmo-sr Restructure Plan</title>
+<style>
+:root{
+  --bg:#f7f7f5; --panel:#ffffff; --panel-2:#f1f1ee; --ink:#1d1f23; --muted:#646a73; --faint:#9aa0a8;
+  --line:#e2e2dd; --guide:#d9d9d3; --hover:#efefe9; --hl:#fff3c4; --hl-ink:#5c4400; --focus:#2f6feb;
+  --code-bg:#f2f1ec; --shadow:0 10px 30px rgba(20,20,30,.14),0 2px 6px rgba(20,20,30,.08);
+  --new:#1a7f37; --new-bg:#dcf5e3; --moved:#0b62c4; --moved-bg:#ddeafc; --split:#7a45d6; --split-bg:#ece3fb;
+  --merged:#8a5a00; --merged-bg:#fbefcf; --rewrite:#b84300; --rewrite-bg:#fde5d4; --deleted:#c4232d; --deleted-bg:#fbdfe1;
+  --dir:#b7791f;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#121417; --panel:#1a1d21; --panel-2:#20242a; --ink:#e6e8eb; --muted:#9aa3ad; --faint:#6b737d;
+    --line:#2b3037; --guide:#323841; --hover:#242931; --hl:#3d3413; --hl-ink:#ffd970; --focus:#6aa1ff;
+    --code-bg:#22262c; --shadow:0 10px 30px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.4);
+    --new:#4cc46a; --new-bg:#163322; --moved:#6aaeff; --moved-bg:#172a42; --split:#b892ff; --split-bg:#2a2042;
+    --merged:#e0b04a; --merged-bg:#3a2e12; --rewrite:#ff9a5a; --rewrite-bg:#3e2416; --deleted:#ff6b70; --deleted-bg:#3f1a1d;
+    --dir:#e0b04a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#121417; --panel:#1a1d21; --panel-2:#20242a; --ink:#e6e8eb; --muted:#9aa3ad; --faint:#6b737d;
+  --line:#2b3037; --guide:#323841; --hover:#242931; --hl:#3d3413; --hl-ink:#ffd970; --focus:#6aa1ff;
+  --code-bg:#22262c; --shadow:0 10px 30px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.4);
+  --new:#4cc46a; --new-bg:#163322; --moved:#6aaeff; --moved-bg:#172a42; --split:#b892ff; --split-bg:#2a2042;
+  --merged:#e0b04a; --merged-bg:#3a2e12; --rewrite:#ff9a5a; --rewrite-bg:#3e2416; --deleted:#ff6b70; --deleted-bg:#3f1a1d;
+  --dir:#e0b04a;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+code,.mono{font-family:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace}
+.wrap{max-width:1440px;margin:0 auto;padding:28px 24px 64px}
+header h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em}
+header p.lede{margin:0;color:var(--muted);max-width:880px}
+.stats{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 6px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 14px}
+.stat b{font-size:18px;display:block;line-height:1.2}
+.stat span{font-size:12.5px;color:var(--muted)}
+.toolbar{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:16px}
+.toolbar input{flex:1 1 220px;min-width:0;font:inherit;padding:7px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.toolbar input:focus{outline:2px solid var(--focus);outline-offset:-1px}
+.btn{font:inherit;font-size:13.5px;padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.btn:hover{background:var(--hover)}
+.legend{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;color:var(--muted)}
+.badge{display:inline-block;font:600 10.5px/1 system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase;padding:3px 6px;border-radius:5px;white-space:nowrap;vertical-align:1px}
+.b-new{color:var(--new);background:var(--new-bg)} .b-moved{color:var(--moved);background:var(--moved-bg)}
+.b-split{color:var(--split);background:var(--split-bg)} .b-merged{color:var(--merged);background:var(--merged-bg)}
+.b-rewrite{color:var(--rewrite);background:var(--rewrite-bg)} .b-deleted{color:var(--deleted);background:var(--deleted-bg)}
+.grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:980px){.grid{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.panel h2{font-size:14px;margin:0;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel-2);display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.panel h2 small{font-weight:400;color:var(--muted);font-size:12.5px}
+.tree{padding:10px 8px 14px;overflow-x:auto}
+.tree ul{list-style:none;margin:0;padding:0 0 0 17px;border-left:1px solid var(--guide);margin-left:9px}
+.tree > ul{border-left:0;margin-left:0;padding-left:0}
+.tree li.collapsed > ul{display:none}
+.row{display:flex;align-items:center;gap:6px;padding:2px 6px;border-radius:6px;cursor:default;white-space:nowrap;font-size:13.5px;min-height:26px}
+.row:hover,.row:focus-visible{background:var(--hover);outline:none}
+.row:focus-visible{box-shadow:inset 0 0 0 2px var(--focus)}
+.row.is-dir{cursor:pointer}
+.caret{width:12px;flex:0 0 12px;color:var(--faint);transition:transform .12s;font-size:10px;text-align:center}
+li:not(.collapsed) > .row .caret{transform:rotate(90deg)}
+.ico{flex:0 0 16px;width:16px;height:16px}
+.ico.dir{color:var(--dir)} .ico.file{color:var(--faint)}
+.name{font-family:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace;font-size:13px}
+.is-dir .name{font-weight:600}
+.desc{color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 1 auto}
+@media (max-width:640px){.desc{display:none}}
+.row.hl{background:var(--hl)} .row.hl .name{color:var(--hl-ink);font-weight:600}
+.row.hl-inside .name::after{content:"●";color:var(--hl-ink);font-size:9px;margin-left:5px;vertical-align:2px}
+.row.flash{animation:flash 1.4s ease-out}
+@keyframes flash{0%{background:var(--hl)}100%{background:transparent}}
+.row.dim{opacity:.35}
+.row.deleted .name{text-decoration:line-through;text-decoration-color:var(--deleted)}
+.lines{color:var(--faint);font-size:11.5px;font-family:ui-monospace,Consolas,monospace}
+.hint{font-size:12.5px;color:var(--muted);padding:0 16px 12px}
+
+#pop{position:fixed;z-index:50;max-width:min(560px,calc(100vw - 24px));max-height:72vh;overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:14px 16px 12px;font-size:13.5px;line-height:1.5;display:none}
+#pop.show{display:block}
+#pop.pinned{border-color:var(--focus)}
+#pop .p-head{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;margin-bottom:6px}
+#pop .p-path{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:600;word-break:break-all}
+#pop .p-close{border:0;background:transparent;color:var(--muted);font-size:18px;line-height:1;cursor:pointer;padding:0 2px;display:none}
+#pop.pinned .p-close{display:block}
+#pop .p-desc{margin:4px 0 10px;color:var(--ink)}
+#pop h4{margin:12px 0 5px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+#pop ul{margin:0;padding-left:18px} #pop li{margin:3px 0}
+#pop .src{list-style:none;padding:0}
+#pop .src li{font-size:12.5px;padding:4px 8px;background:var(--panel-2);border-radius:6px;margin:4px 0}
+#pop .src .o{font-family:ui-monospace,Consolas,monospace;font-weight:600}
+#pop .src .sym{color:var(--muted);font-family:ui-monospace,Consolas,monospace;font-size:11.5px;display:block}
+#pop pre{background:var(--code-bg);border-radius:8px;padding:9px 11px;overflow:auto;font-size:12px;line-height:1.45;margin:6px 0 2px}
+#pop .p-foot{margin-top:10px;font-size:11.5px;color:var(--faint)}
+code{background:var(--code-bg);padding:1px 4px;border-radius:4px;font-size:.92em}
+pre code{background:transparent;padding:0}
+
+section.notes{margin-top:22px;display:grid;gap:12px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:0}
+details summary{cursor:pointer;padding:13px 16px;font-weight:600;list-style:none;display:flex;gap:10px;align-items:center}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:"▸";color:var(--faint);transition:transform .12s;font-size:12px}
+details[open] summary::before{transform:rotate(90deg)}
+details summary small{font-weight:400;color:var(--muted)}
+details .body{padding:0 18px 16px 34px}
+details ol,details ul{margin:0;padding-left:20px}
+details li{margin:7px 0}
+details li b{font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>nigmo-sr: proposed module layout</h1>
+    <p class="lede">Today <code>SISR/</code> and <code>VSR/</code> are two flat script folders, and each keeps its own copy of the shared pieces (losses, metrics, discriminator, conv blocks, checkpoint loading, IO). The plan below moves everything into one installable package, <code>nigmo_sr</code>. Code that both tasks use goes in <code>common/</code>, <code>losses/</code>, <code>metrics/</code> and <code>discriminators/</code>. Every architecture gets its own folder under <code>sisr/archs</code> or <code>vsr/archs</code>, and the entry-point scripts shrink to a few lines each. <b>Hover any file</b> to see where its code comes from and what changes. <b>Click</b> a file to pin its popup. In the right-hand tree, hovering an old file highlights where its code ends up.</p>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <div class="toolbar">
+    <input id="q" type="search" placeholder="Filter files, e.g. propvsr, ckpt, degrade…" aria-label="Filter files">
+    <button class="btn" id="expand">Expand all</button>
+    <button class="btn" id="collapse">Collapse all</button>
+    <div class="legend">
+      <span class="badge b-new">new</span>
+      <span class="badge b-moved">moved</span>
+      <span class="badge b-split">split</span>
+      <span class="badge b-merged">merged</span>
+      <span class="badge b-rewrite">rewrite</span>
+      <span class="badge b-deleted">deleted</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <h2>Proposed layout <small id="newCount"></small></h2>
+      <div class="tree" id="newTree"></div>
+    </div>
+    <div class="panel">
+      <h2>Current repo <small>where each file goes</small></h2>
+      <div class="tree" id="oldTree"></div>
+      <div class="hint">Click an old file to expand and flash every new file that receives its code.</div>
+    </div>
+  </div>
+
+  <section class="notes">
+    <details open>
+      <summary>Migration order <small>each phase is one commit or PR, and training keeps working between phases</small></summary>
+      <div class="body"><ol>
+        <li><b>Phase 0 – safety net first.</b> Write <code>tests/test_checkpoint_compat.py</code> and <code>tests/test_numerics.py</code> against the <i>current</i> code, using a <code>sys.path</code> insert for <code>SISR/</code> and <code>VSR/</code>. Record state-dict keys and shapes, plus fixed-seed outputs, for every arch and loss. Every later phase has to keep these passing.</li>
+        <li><b>Phase 1 – package skeleton and zero-risk dedupe.</b> Add <code>pyproject.toml</code> and <code>src/nigmo_sr/</code>. Move the files that are byte-identical in SISR and VSR first: <code>gan_losses</code>, <code>metrics</code>, <code>lpips_metric</code>, and the discriminator (identical apart from one comment line). Then do <code>common/blocks</code>, <code>flow</code> and <code>checkpoint</code>.</li>
+        <li><b>Phase 2 – split the architectures.</b> <code>sisr/archs</code>, then <code>vsr/archs/{vsrnet,propvsr,basicvsrpp}</code>. Keep attribute names exactly as they are so checkpoints load with no conversion. Fix the VSRNet <code>stack_only</code> bug in its own commit.</li>
+        <li><b>Phase 3 – data, degradation and the lab app.</b> Move <code>degradation_modules</code> and replace the cwd-relative paths with <code>importlib.resources</code>. Split <code>image_script_lab.py</code>.</li>
+        <li><b>Phase 4 – trainers and inference.</b> Pull the helpers out of the trainers, add <code>scripts/</code> and <code>configs/</code>, and merge the inference CLIs. Smoke-run every <code>.bat</code> with <code>--steps 20</code> locally, plus one Colab run.</li>
+        <li><b>Phase 5 – cleanup.</b> Delete the superseded files and write the README and <code>.gitignore</code>. Optionally, leave one-line shims at the old paths (e.g. <code>SISR/train_sisr_gan_hronly.py</code> → <code>from nigmo_sr.sisr.train.gan_hronly import main; main()</code>) for one release so existing notebooks don't break.</li>
+      </ol></div>
+    </details>
+    <details>
+      <summary>Things that will bite if done carelessly</summary>
+      <div class="body"><ul>
+        <li><b>The <code>Upsampler</code>s don't match.</b> The SISR copy has no ReLU after <code>PixelShuffle</code> and the VSR copy does. At x4 that shifts the Sequential indices (SISR <code>tail.0.2.weight</code> vs VSR <code>ups.3.weight</code>). A merged class needs an <code>act=</code> flag that reproduces both layouts exactly.</li>
+        <li><b>The SISR and VSR losses with the same names compute different things.</b> SISR <code>GradientLoss</code> compares Sobel x/y separately with reflect padding. The VSR version compares Sobel magnitude /4 with zero padding. SISR <code>FrequencyLoss</code> compares rfft2 magnitudes with cutoff 0.25. The VSR version high-passes through fft2→ifft2 with cutoff 0.2. A naive dedupe would silently change every training recipe, so they need a <code>variant=</code> flag.</li>
+        <li><b>Checkpoints survive the move.</b> Every <code>torch.save</code> in the repo writes plain dicts of state_dicts (plus <code>vars(args)</code>), with no pickled classes. Moving or renaming modules therefore doesn't break <code>torch.load</code>. Only attribute names matter.</li>
+        <li><b>Optimizer resume depends on parameter order.</b> <code>train_vsr_gan</code> puts <code>temp_loss.parameters()</code> (TemporalWarpConsistencyLoss has a trainable <code>_LRFlow</code>) into <code>opt_G</code> after G's params, and optionally adds a separate <code>post_refine</code> param group. Keep that construction order or old <code>--resume</code> optimizer states won't load.</li>
+        <li><b><code>vsr_model_fast.OffsetAlign</code> isn't a drop-in copy.</b> It dropped the <code>lr_train_crop</code> flow rescale, so it gives different outputs. Fold in only its grid cache, not its math.</li>
+        <li><b>Three warp conventions.</b> <code>warp_with_flow</code> takes normalized offsets (PropVSR). <code>flow_warp</code> takes pixel offsets with zeros padding (SPyNet). <code>vsr_losses._warp</code> takes pixel offsets with border padding and clamps to [0,1]. They can live in one module but must stay as separate functions.</li>
+        <li><b>Paths relative to the working directory.</b> <code>shutil.copy("degradation_modules/degrade_presets.py", …)</code>, <code>from degradation_modules.sisr_random_degrade import …</code>, <code>from degrade_filters import …</code> and the lab writing into <code>APP_DIR</code> only work when launched from inside the folder. Package imports plus <code>importlib.resources</code> remove that dependency.</li>
+        <li><b>Dependency direction.</b> <code>vsr_infer_fast</code> imports from <code>distill</code>, and <code>train_vsr_gan</code> does too. Keep it one-way (train/inference → distill → archs), never the reverse.</li>
+      </ul></div>
+    </details>
+    <details>
+      <summary>Bugs and inconsistencies found while reading <small>worth fixing during the move</small></summary>
+      <div class="body"><ul>
+        <li><b>VSRNet <code>stack_only</code> mode</b> builds <code>reduce = nn.Conv2d(...)</code> inside <code>forward()</code>. That gives freshly random weights on every call, never trained and never saved. The fix is to register <code>self.reduce</code> in <code>__init__</code>.</li>
+        <li><b><code>--host</code> is declared <code>required=True, default="local"</code></b> in four trainers, which contradict each other. The fix is a plain default of <code>"local"</code>.</li>
+        <li><b><code>CompositeLoss</code> always builds VGG19</b>, in both copies, even when <code>l_perc=0</code>. Every run pays the download, memory and startup cost. It should be built lazily.</li>
+        <li><b>The resume and archive logic differs between trainers.</b> <code>train_sisr_gan_hronly</code> only archives the experiment folder when not resuming. <code>train_vsr_gan</code> archives it even on <code>--resume</code>, so a resumed run continues in a fresh folder and its log restarts.</li>
+        <li><b><code>SISR/_train_HRaug.bat</code> passes <code>--n_feats 128 --kernelsize 3</code> while training <code>blindsr_unet</code>.</b> Both flags are only read by the EDSR branch of <code>make_generator</code>, so they are silently ignored.</li>
+        <li><b>Checkpoint formats vary:</b> <code>{'G':…}</code>, <code>{'model':…}</code>, raw state dicts (<code>*_last_G.pt</code>), and BasicVSR++'s <code>{'model','arch'}</code>. As a result inference needs <code>--n_feats/--n_resblocks/--T</code> flags that have to match training by hand.</li>
+      </ul></div>
+    </details>
+  </section>
+</div>
+
+<div id="pop" role="tooltip" aria-live="polite"></div>
+
+<script>
+/* ------------------------------------------------------------------ */
+/*  Data                                                               */
+/* ------------------------------------------------------------------ */
+const F = (name, s, desc, o = {}) => ({ name, type: "file", s, desc, from: o.from || [], ch: o.ch || [], code: o.code || null });
+const D = (name, desc, kids, o = {}) => ({ name, type: "dir", desc, kids, open: o.open !== false, s: o.s || null });
+
+const NEW = D("nigmo-sr", "Repo root: one installable package plus thin scripts, configs and tests.", [
+  F("pyproject.toml", "new", "Makes the repo pip-installable so imports stop depending on the current working directory.", {
+    ch: [
+      "src layout: the package lives in `src/nigmo_sr`, so a stray `metrics.py` in the cwd can never shadow it.",
+      "Core deps: torch, torchvision, numpy, pillow, pyyaml. Extras: `video = [opencv-python]`, `lpips = [lpips]`.",
+      "`[project.scripts]`: `nigmo-train-sisr`, `nigmo-train-vsr`, `nigmo-infer-sisr`, `nigmo-infer-vsr`, `nigmo-distill-vsr`, `nigmo-degrade-lab`.",
+      "Local: `pip install -e .` once. Colab: `!pip install -e /content/nigmo-sr` replaces copying scripts next to the notebook.",
+    ],
+    code: `[project]
+name = "nigmo-sr"
+requires-python = ">=3.10"
+dependencies = ["torch", "torchvision", "numpy", "pillow", "pyyaml"]
+
+[project.optional-dependencies]
+video = ["opencv-python"]
+lpips = ["lpips"]
+
+[project.scripts]
+nigmo-train-sisr = "nigmo_sr.sisr.train.cli:main"
+nigmo-infer-vsr  = "nigmo_sr.vsr.inference.cli:main"
+nigmo-degrade-lab = "nigmo_sr.apps.degrade_lab.__main__:main"`,
+  }),
+  F("README.md", "rewrite", "Install instructions, a layout map, and one command block per workflow.", {
+    from: [["README.md", "2-line stub"], ["SISR/_train_HRaug.bat", "real commands"], ["VSR/_train_bvsrpp.bat", "real commands"]],
+    ch: [
+      "Sections: install (local/Colab), data layout `data/<dataset>/{HR,LR,valHR,valLR}` vs `/content/dataset`, then a workflow table: SISR paired GAN · SISR HR-only BlindSR UNet · VSR GAN (VSRNet / PropVSR / causal) · BasicVSR++ · distillation · inference.",
+      "Document the checkpoint format (`G`, `arch`, `format`) and which keys `--resume` vs `--pretrained` read.",
+    ],
+  }),
+  F(".gitignore", "new", "Replaces the six `null` placeholder files.", {
+    from: [["SISR/checkpoints/null", ""], ["SISR/data/null", ""], ["SISR/models/null", ""], ["VSR/checkpoints/null", ""], ["VSR/data/null", ""]],
+    ch: [
+      "Ignore `checkpoints/ data/ models/ results/ LR/ *.pt *.pth __pycache__/ *.egg-info/`.",
+      "The trainers already `os.makedirs` their output dirs, so the placeholder folders don't need to be tracked at all.",
+    ],
+  }),
+
+  D("configs", "YAML presets that replace the long argument lists in the .bat files. Each key maps 1:1 to an existing argparse flag, and CLI flags still override.", [
+    D("sisr", "SISR training presets.", [
+      F("edsr_paired.yaml", "new", "Supervised (non-GAN) EDSR on paired LR/HR.", {
+        from: [["SISR/_train.bat", "--hr_crop 256 --crop_mode random --batch_size 24 --steps 40000"]],
+        ch: ["Per-run values (`expname`, `dataset`, `pretrained`) stay on the command line. Only the recipe goes in the YAML."],
+      }),
+      F("edsr_gan_paired.yaml", "new", "EDSR + PatchGAN on paired LR/HR.", {
+        from: [["SISR/_train_gan.bat", "--scale 2 --hr_crop 256 --batch_size 6 --steps 40000 --val_every 200"]],
+        ch: ["Also capture the loss/GAN weights that are currently only implicit argparse defaults, so the recipe is fully visible."],
+      }),
+      F("blindsr_unet_hronly.yaml", "new", "BlindSR UNet trained from HR only, with on-the-fly degradations.", {
+        from: [["SISR/_train_HRaug.bat", "--arch blindsr_unet --model_preset small --batch_size 12 --degrade_pad_hr 12 --save_lr_augs"]],
+        ch: [
+          "Drop `n_feats: 128` and `kernelsize: 3`. `make_generator` only reads them for `arch=edsr`, so today they're silently ignored for the UNet.",
+        ],
+        code: `arch: blindsr_unet
+model_preset: small
+scale: 2
+hr_crop: 256
+crop_mode: random
+batch_size: 12
+steps: 40000
+val_every: 200
+degrade_pad_hr: 12
+save_lr_augs: true`,
+      }),
+    ]),
+    D("vsr", "VSR training presets.", [
+      F("vsrnet_offset_attn_gan.yaml", "new", "Sliding-window VSRNet (offset alignment + temporal attention) with GAN.", {
+        from: [["VSR/_train.bat", "--temporal_mode offset_attn --T 5 --batch 5 --hr_crop 256 --adv_warmup 500 --amp"]],
+      }),
+      F("propvsr_causal_gan.yaml", "new", "Example for PropVSR with the causal post-trunk refiner. Those flags are currently documented only in argparse help.", {
+        ch: ["`temporal_mode: propagation`, `causal_post: true`, `causal_unroll: 5`, `causal_bptt: 3`, `temporal_disc_mode: delta`, `freeze_spatial`, `lr_post_mult`, plus comments explaining each one."],
+      }),
+      F("basicvsrpp_x2.yaml", "new", "BasicVSR++ x2 recipe.", {
+        from: [["VSR/_train_bvsrpp.bat", "--propagation_mode native --T 12 --batch 2 --mid_channels 64 --num_blocks 7 --spynet_lr_mult 0.25 --fix_spynet 5000"]],
+      }),
+    ]),
+  ]),
+
+  D("scripts", "Thin entry points, 5–20 lines each: parse a subcommand, call into the package. No training or model logic lives here.", [
+    F("train_sisr.py", "rewrite", "One SISR training CLI with three subcommands.", {
+      from: [["SISR/train_sisr.py", "__main__"], ["SISR/train_sisr_gan.py", "__main__"], ["SISR/train_sisr_gan_hronly.py", "__main__"]],
+      ch: [
+        "`train_sisr.py supervised|gan|gan-hronly [--config X.yaml] [flags…]` → `nigmo_sr.sisr.train.<mode>.main(argv)`.",
+        "The three old top-level files become optional one-line shims for a transition period.",
+      ],
+      code: `import sys
+from nigmo_sr.sisr.train import cli
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:]))`,
+    }),
+    F("train_vsr.py", "rewrite", "One VSR training CLI with subcommands `gan` and `basicvsrpp`.", {
+      from: [["VSR/train_vsr_gan.py", "__main__"], ["VSR/train_basicvsrpp.py", "__main__"]],
+      ch: ["`gan` covers VSRNet, PropVSR and PropVSR+causal, because all three share the GAN loop. `basicvsrpp` keeps its own Charbonnier-only recipe."],
+    }),
+    F("infer_sisr.py", "rewrite", "Single SISR inference CLI. Arch is auto-detected.", {
+      from: [["SISR/infer_sisr_gan.py", "main() / argparse"], ["SISR/infer_sisr_gan_unet.py", "main() / argparse"]],
+      ch: [
+        "`infer_sisr_gan_unet.py` is already a superset (it auto-detects EDSR vs BlindSR UNet from the state dict), so the EDSR-only script goes away.",
+        "Same flags as today: `--ckpt --batch --channels_last --out_ext --webp_quality --async_save`, plus `--arch auto|edsr|blindsr_unet`.",
+      ],
+    }),
+    F("infer_vsr.py", "rewrite", "Single VSR inference CLI for VSRNet, PropVSR and BasicVSR++.", {
+      from: [["VSR/vsr_infer_fast.py", "main() / argparse"], ["VSR/basicvsrpp_infer_fast.py", "main() / argparse"], ["VSR/vsr_infer.py", "superseded"]],
+      ch: [
+        "The arch comes from the checkpoint's `arch` metadata (new checkpoints) or from key sniffing (old ones: `spynet.` → BasicVSR++, `flow.net.` → PropVSR, `align.` → VSRNet).",
+        "`--n_feats/--n_resblocks/--T/--temporal_mode` become optional overrides instead of flags that must match training by hand.",
+        "Keep `--precision`, `--compile_mode`, `--max_seq_len` and the `--distill*` group (forwarded to `vsr.distill`).",
+      ],
+    }),
+    F("distill_vsr.py", "new", "Standalone PropVSR depth distillation (teacher → fewer trunk blocks).", {
+      from: [["VSR/distill.py", "distill_propvsr() (no CLI today)"], ["VSR/vsr_infer_fast.py", "--distill* flags"]],
+      ch: ["Today distillation only runs as a side effect of `vsr_infer_fast.py --distill`. That path stays, but you can now produce a distilled student without running inference."],
+    }),
+    F("batch_infer_sisr.py", "rewrite", "Run SISR inference over every subfolder of an LR root.", {
+      from: [["SISR/batchLR.py", "main(), LR_ROOT, CKPT_PATH, COMMON_ARGS"]],
+      ch: [
+        "The hard-coded `LR_ROOT`, `CKPT_PATH` and `COMMON_ARGS` become argparse flags.",
+        "Instead of `subprocess` launching `infer_sisr_gan_unet.py` once per subfolder (re-loading the model each time), load the generator once and call `sisr.inference.runner.run_folder()` per folder.",
+      ],
+    }),
+    F("extract_generator.py", "rewrite", "Strip G out of a G/D/optimizer training checkpoint.", {
+      from: [["SISR/checkpoints/extract_G_from_GD.py", "8-line script with hard-coded paths"]],
+      ch: [
+        "`extract_generator.py in.pt out.pt`. It uses `common.checkpoint.extract_generator_state`, so it also works on VSR checkpoints (`G` / `model` / raw).",
+        "Writes the new `{'G', 'arch'}` format when the source has arch metadata.",
+        "Moves out of the gitignored `checkpoints/` folder, where it could easily be lost.",
+      ],
+    }),
+    D("windows", "Updated .bat launchers. Same muscle memory, much shorter lines.", [
+      F("train_sisr.bat", "moved", "", { from: [["SISR/_train.bat", ""]], ch: ["`python scripts\\train_sisr.py supervised --config configs\\sisr\\edsr_paired.yaml --expname … --dataset …`"] }),
+      F("train_sisr_gan.bat", "moved", "", { from: [["SISR/_train_gan.bat", ""]], ch: ["`python scripts\\train_sisr.py gan --config configs\\sisr\\edsr_gan_paired.yaml --pretrained …`"] }),
+      F("train_sisr_hraug.bat", "moved", "", { from: [["SISR/_train_HRaug.bat", ""]], ch: ["`python scripts\\train_sisr.py gan-hronly --config configs\\sisr\\blindsr_unet_hronly.yaml --expname … --dataset …`"] }),
+      F("infer_sisr.bat", "merged", "One launcher. The arch is auto-detected, so the separate UNet launcher isn't needed.", { from: [["SISR/_infer.bat", ""], ["SISR/_infer_unet.bat", ""]] }),
+      F("train_vsr.bat", "moved", "", { from: [["VSR/_train.bat", ""]], ch: ["`python scripts\\train_vsr.py gan --config configs\\vsr\\vsrnet_offset_attn_gan.yaml --exp_name … --dataset …`"] }),
+      F("train_bvsrpp.bat", "moved", "", { from: [["VSR/_train_bvsrpp.bat", ""]], ch: ["`python scripts\\train_vsr.py basicvsrpp --config configs\\vsr\\basicvsrpp_x2.yaml --pretrained …`"] }),
+      F("infer_vsr.bat", "moved", "", { from: [["VSR/_infer_fast.bat", ""]], ch: ["Drops `--T 5 --n_feats 64 --n_resblocks 10` once the checkpoint carries `arch` metadata."] }),
+    ], { open: false }),
+  ]),
+
+  D("src", "", [
+  D("nigmo_sr", "The package.", [
+    F("__init__.py", "new", "Version string only.", { ch: ["Keep it import-light (no torch-heavy submodules) so `python -m nigmo_sr.apps.degrade_lab` starts fast."] }),
+
+    D("common", "Shared by SISR and VSR. Everything here currently exists twice or more.", [
+      F("__init__.py", "new", ""),
+      F("blocks.py", "merged", "The EDSR-style building blocks used by EDSRLite, VSRNet, PropVSR and the causal refiner.", {
+        from: [["SISR/sisr_model.py", "default_conv, ResBlock, Upsampler"], ["VSR/vsr_model.py", "default_conv, ResBlock, Upsampler"], ["VSR/vsr_model_fast.py", "default_conv, ResBlock, Upsampler"]],
+        ch: [
+          "One `default_conv` and one `ResBlock`. Their state-dict keys (`body.0`, `body.2`) are identical in every copy, so no checkpoint conversion is needed.",
+          "**`Upsampler(scale, n_feats, act=False)`**: SISR's copy has no ReLU after PixelShuffle and VSR's has one. That shifts layer indices at x4, so the flag must recreate both layouts exactly. SISR archs pass `act=False` and VSR archs pass `act=True`.",
+          "Supported scales become the union of both copies: 1 (Identity, SISR only today), 2, 3 (VSR only), 4, 8. Unsupported scales raise instead of silently building an empty Sequential (the current VSR behaviour).",
+        ],
+        code: `class Upsampler(nn.Sequential):
+    def __init__(self, scale, n_feats, conv=default_conv, act=False):
+        m = []
+        if scale == 1:
+            m.append(nn.Identity())
+        elif scale in (2, 4, 8):
+            for _ in range(int(math.log2(scale))):
+                m += [conv(n_feats, 4 * n_feats, 3), nn.PixelShuffle(2)]
+                if act: m.append(nn.ReLU(inplace=True))
+        elif scale == 3:
+            m += [conv(n_feats, 9 * n_feats, 3), nn.PixelShuffle(3)]
+            if act: m.append(nn.ReLU(inplace=True))
+        else:
+            raise ValueError(f"unsupported scale {scale}")
+        super().__init__(*m)`,
+      }),
+      F("flow.py", "merged", "Grid building and warping, in one place but with three explicit conventions.", {
+        from: [["VSR/vsr_model.py", "make_base_grid, warp_with_flow"], ["VSR/distill.py", "make_base_grid, warp_with_flow (copies)"], ["VSR/basicvsrpp_model.py", "flow_warp"], ["VSR/vsr_losses.py", "_warp"], ["VSR/vsr_model_fast.py", "OffsetAlign._get_base_grid cache"]],
+        ch: [
+          "`warp_normalized(x, flow, base_grid=None)`: normalized offsets (PropVSR / LRFlow). Keeps the old name `warp_with_flow` as an alias.",
+          "`warp_pixels(x, flow, padding_mode='zeros')`: pixel offsets (SPyNet / BasicVSR++). Alias `flow_warp`.",
+          "The temporal loss's `_warp` uses pixel offsets with `border` padding and clamps to [0,1]: it becomes `warp_pixels(..., padding_mode='border', clamp=True)`. Verify it against the numerics test before switching.",
+          "`BaseGridCache` generalizes the per-(device, H, W, dtype) cache from vsr_model_fast so VSRNet, PropVSR and the losses can share it.",
+        ],
+      }),
+      F("checkpoint.py", "merged", "Load any checkpoint format the repo has ever written, and save one consistent format from now on.", {
+        from: [
+          ["VSR/vsr_infer.py", "_extract_g_state"], ["VSR/vsr_infer_fast.py", "_extract_g_state"], ["VSR/train_vsr_gan.py", "_extract_g_state, _strip_module, save_ckpt, rename_old_expfolder"],
+          ["VSR/distill.py", "extract_generator_state, load_generator_state"], ["VSR/basicvsrpp_model.py", "extract_generator_state"],
+          ["SISR/infer_sisr_gan.py", "_strip_prefix"], ["SISR/infer_sisr_gan_unet.py", "_strip_prefix, _extract_state_dict"],
+          ["SISR/train_sisr.py", "save_ckpt, _strip_module_prefix, load_resume, load_pretrained, rename_old_expfolder"],
+          ["SISR/train_sisr_gan.py", "save_ckpt, rename_old_expfolder"], ["SISR/train_sisr_gan_hronly.py", "save_ckpt, rename_old_expfolder"],
+          ["VSR/train_basicvsrpp.py", "rename_old_expfolder"],
+        ],
+        ch: [
+          "One `extract_generator_state(obj)` that accepts `{'G'}` (GAN trainers, distill), `{'model'}` (train_sisr, vsr_G_final.pt, BasicVSR++), `{'generator'|'state_dict'}`, or a raw state dict (`*_last_G.pt`), and strips `module.` / `generator.` prefixes.",
+          "New `save_generator(path, G)` writes `{'G': sd, 'arch': G.arch_config(), 'format': 2}`. BasicVSR++ already has `arch_config()`; add it to EDSRLite, BlindSRUNet, VSRNet and PropVSR so inference can rebuild any model without matching CLI flags.",
+          "`save_ckpt` writes to `path.tmp` then calls `os.replace`, so a crash or Colab disconnect mid-save can't corrupt the checkpoint.",
+          "`prepare_exp_dir(exp_name, resume)`: one implementation of the five `rename_old_expfolder` copies, with an explicit rule (don't archive when resuming). Today `train_vsr_gan` archives even on resume.",
+        ],
+        code: `def extract_generator_state(obj) -> dict[str, Tensor]:
+    if isinstance(obj, dict):
+        for key in ("G", "generator", "model", "state_dict"):
+            if isinstance(obj.get(key), dict):
+                obj = obj[key]; break
+    return {_strip(k): v for k, v in obj.items() if torch.is_tensor(v)}`,
+      }),
+      F("paths.py", "new", "Dataset directory resolution and package resource paths.", {
+        from: [["SISR/train_sisr_gan.py", "host local/colab block"], ["SISR/train_sisr_gan_hronly.py", "host local/colab block"], ["VSR/train_vsr_gan.py", "host local/colab block"], ["VSR/train_basicvsrpp.py", "host local/colab block"]],
+        ch: [
+          "`dataset_dirs(host, data_root, dataset) -> DatasetDirs(hr, lr, val_hr, val_lr)` replaces the `if args.host == \"local\": … else: \"/content/dataset/…\"` block pasted into four trainers.",
+          "The Colab root comes from `--colab_root` or the `NIGMO_COLAB_ROOT` env var (default `/content/dataset`).",
+          "Fixes `--host` being declared `required=True, default=\"local\"`: it becomes `default=\"local\"`, not required.",
+        ],
+      }),
+      F("config.py", "new", "`--config file.yaml` support for every CLI.", {
+        ch: [
+          "Two-pass parse: read `--config`, call `parser.set_defaults(**yaml)`, then parse the full argv, so CLI flags always win.",
+          "Unknown YAML keys raise, so a typo like `adv_wamup` fails loudly instead of being ignored.",
+          "Writes the resolved args to `exp_dir/args.yaml`, so every experiment folder can be reproduced on its own.",
+        ],
+      }),
+      F("log.py", "merged", "One logging approach for every trainer.", {
+        from: [["VSR/train_vsr_gan.py", "TeeLogger, log_resolved_args"], ["VSR/train_basicvsrpp.py", "TeeLogger"], ["SISR/train_sisr_gan.py", "setup_logger"], ["SISR/train_sisr_gan_hronly.py", "setup_logger"]],
+        ch: [
+          "`setup_experiment_logging(exp_dir)` tees stdout/stderr into `exp_dir/train.log` (so plain `print()` keeps working everywhere) and logs the resolved args.",
+          "Named `log.py`, not `logging.py`, to avoid confusion with the stdlib module.",
+        ],
+      }),
+      F("image_io.py", "merged", "Image listing, loading, saving and tensor conversion.", {
+        from: [
+          ["SISR/infer_sisr_gan.py", "EXTS, list_images, load_image, save_image"], ["SISR/infer_sisr_gan_unet.py", "EXTS, list_images, load_image, save_image"],
+          ["SISR/sisr_data_paired.py", "list_images, index_by_stem"], ["SISR/sisr_data_unpaired.py", "IMG_EXTS, _list_images, _to_tensor"],
+          ["VSR/vsr_data_paired.py", "list_images, index_by_stem"], ["VSR/basicvsrpp_data.py", "IMG_EXTS, _list_images, _by_stem"],
+          ["VSR/vsr_infer_fast.py", "to_tensor, load_image, tensor_to_image, tensor_to_rgb24_bytes"], ["VSR/basicvsrpp_infer_fast.py", "to_tensor, load_image, tensor_to_image, tensor_to_rgb24_bytes"],
+          ["VSR/vsr_infer.py", "to_tensor, load_image, tensor_to_image"],
+        ],
+        ch: [
+          "One `IMG_EXTS`. There are currently four slightly different sets (VSR includes `.tif/.tiff`, SISR doesn't).",
+          "Keep the `pin=True` pinned-memory option from vsr_infer_fast.",
+          "`AsyncSaver`: the ThreadPoolExecutor pattern behind SISR `--async_save` and the VSR frame writers, written once.",
+        ],
+      }),
+      F("video_io.py", "merged", "Video and image-sequence IO. cv2 is imported lazily, so SISR-only installs don't need opencv.", {
+        from: [
+          ["VSR/vsr_infer.py", "VIDEO_EXTS, is_video, open_video_reader, read_next_frame, check_ffmpeg, write_video_utvideo_rgb24"],
+          ["VSR/vsr_infer_fast.py", "list_image_sequence, open_video_reader, read_next_frame, check_ffmpeg, open_ffmpeg_utvideo_pipe"],
+          ["VSR/basicvsrpp_infer_fast.py", "open_video_reader, read_all_video, open_ffmpeg_pipe"],
+          ["VSR/distill.py", "VIDEO_EXTS / cv2 frame counting"],
+        ],
+        ch: ["One `open_ffmpeg_pipe(fps, w, h, out_path, codec='utvideo')`. Today there are two near-identical copies building the ffmpeg command."],
+      }),
+      F("runtime.py", "merged", "Device, precision, AMP and compile helpers.", {
+        from: [["VSR/vsr_infer_fast.py", "_amp_dtype, setup_model, maybe_compile_model, _autocast_ctx"], ["VSR/basicvsrpp_infer_fast.py", "autocast_ctx"], ["SISR/infer_sisr_gan_unet.py", "channels_last / amp handling in forward_whole"]],
+        ch: [
+          "Keep the Windows-CUDA guard in `maybe_compile_model`.",
+          "Trainers switch from the deprecated `torch.cuda.amp.GradScaler/autocast` to `torch.amp.GradScaler('cuda')` / `torch.autocast('cuda')`.",
+        ],
+      }),
+      F("train_utils.py", "merged", "Small helpers that every trainer re-implements.", {
+        from: [["SISR/train_sisr_gan.py", "ramp"], ["SISR/train_sisr_gan_hronly.py", "ramp"], ["VSR/train_vsr_gan.py", "ramp, set_requires_grad, _set_module_grad"]],
+        ch: [
+          "`ramp`, `set_requires_grad`, plus a new `seed_everything` and `InfiniteLoader`. The latter replaces the `try: next(it) except StopIteration: epoch += 1` block copied into every loop.",
+        ],
+      }),
+      F("visualize.py", "merged", "Validation image dumps.", {
+        from: [["SISR/train_sisr.py", "_save_triplets"], ["SISR/train_sisr_gan.py", "_save_triplets"], ["SISR/train_sisr_gan_hronly.py", "_save_triplets, _save_grid, _save_lr_aug_batch"], ["VSR/train_vsr_gan.py", "_save_triplets_seq"]],
+        ch: ["The three SISR `_save_triplets` versions differ only in `max_save`, so they become one function with a parameter."],
+      }),
+    ]),
+
+    D("losses", "The shared loss library. Variant flags keep SISR and VSR numerics exactly as they are today.", [
+      F("__init__.py", "new", "Re-exports `CompositeLoss`, `d_hinge`, `g_hinge`, `feature_matching` and the temporal losses."),
+      F("pixel.py", "merged", "", {
+        from: [["SISR/sisr_losses.py", "PixelLoss"], ["VSR/vsr_losses.py", "PixelLoss"], ["VSR/train_basicvsrpp.py", "charbonnier"]],
+        ch: ["`PixelLoss` (identical copies) plus `charbonnier()`, which is also re-implemented as a method inside both temporal losses."],
+      }),
+      F("gradient.py", "merged", "Same class name in SISR and VSR, but different maths, so a variant flag is required.", {
+        from: [["SISR/sisr_losses.py", "GradientLoss (Sobel x/y, reflect pad, l1|l2)"], ["VSR/vsr_losses.py", "GradientLoss (Sobel magnitude /4, zero pad, L1)"]],
+        ch: [
+          "`GradientLoss(variant='xy'|'magnitude', mode='l1')`.",
+          "SISR's composite defaults to `xy` and VSR's to `magnitude`, so existing recipes produce exactly the same loss values. Checked by `tests/test_numerics.py`.",
+        ],
+      }),
+      F("frequency.py", "merged", "Again different maths under the same name.", {
+        from: [["SISR/sisr_losses.py", "FrequencyLoss (rfft2 magnitude, radial HP mask, cutoff 0.25)"], ["VSR/vsr_losses.py", "FrequencyLoss (fft2→mask→ifft2, spatial diff, cutoff 0.2)"]],
+        ch: ["`FrequencyLoss(variant='spectrum'|'highpass', cutoff, mode)`. Each task keeps its current default."],
+      }),
+      F("perceptual.py", "merged", "VGG19 perceptual loss.", {
+        from: [["SISR/sisr_losses.py", "PerceptualLoss"], ["VSR/vsr_losses.py", "PerceptualLoss"]],
+        ch: ["Built lazily on first use. Today both `CompositeLoss` copies build VGG19 even when `l_perc=0`."],
+      }),
+      F("composite.py", "merged", "", {
+        from: [["SISR/sisr_losses.py", "CompositeLoss"], ["VSR/vsr_losses.py", "CompositeLoss"]],
+        ch: [
+          "`CompositeLoss(..., variant='sisr'|'vsr')` selects the gradient and frequency variants.",
+          "Constructor defaults differ today (SISR `l_pix=1.0`, the others 0, cutoff 0.25; VSR `0.5/0.05/0.05/0.10`, cutoff 0.2). Every trainer passes all weights explicitly, so require keyword args and drop the misleading defaults.",
+        ],
+      }),
+      F("adversarial.py", "merged", "Byte-identical in SISR and VSR, so this is a pure dedupe.", {
+        from: [["SISR/gan_losses.py", "d_hinge, g_hinge, feature_matching"], ["VSR/gan_losses.py", "d_hinge, g_hinge, feature_matching"]],
+      }),
+      F("temporal.py", "moved", "VSR-only temporal consistency losses.", {
+        from: [["VSR/vsr_losses.py", "_LRFlow, TemporalWarpConsistencyLoss, GTTemporalHighFreqDeltaLoss"]],
+        ch: [
+          "`TemporalWarpConsistencyLoss` owns a trainable `_LRFlow`, and its params go into `opt_G` after G's. Keep that order, or old `--resume` optimizer states won't load.",
+          "`_warp` → `common.flow.warp_pixels(..., padding_mode='border', clamp=True)`.",
+        ],
+      }),
+    ]),
+
+    D("metrics", "Evaluation metrics.", [
+      F("__init__.py", "new", ""),
+      F("fidelity.py", "merged", "Byte-identical copies.", { from: [["SISR/metrics.py", "to_y, psnr, ssim"], ["VSR/metrics.py", "to_y, psnr, ssim"]] }),
+      F("lpips.py", "merged", "Byte-identical copies.", {
+        from: [["SISR/lpips_metric.py", "LPIPSWrapper"], ["VSR/lpips_metric.py", "LPIPSWrapper"]],
+        ch: ["Import `lpips` lazily, with an error pointing at `pip install nigmo-sr[lpips]`."],
+      }),
+    ]),
+
+    D("discriminators", "", [
+      F("__init__.py", "new", ""),
+      F("patch.py", "merged", "Identical apart from a header comment.", {
+        from: [["SISR/sisr_discriminator.py", "snconv, PatchDiscriminator"], ["VSR/vsr_discriminator.py", "snconv, PatchDiscriminator"]],
+        ch: ["Add `make_temporal_discriminator(base, n_layers)` (`in_ch=9`) so the VSR trainer doesn't hard-code the triplet channel count."],
+      }),
+    ]),
+
+    D("sisr", "Single-image SR: architectures, data, degradations, training, inference.", [
+      F("__init__.py", "new", ""),
+      D("archs", "One file or folder per architecture, plus a registry.", [
+        F("__init__.py", "new", "Arch registry.", {
+          ch: ["`ARCHS = {'edsr': EDSRLite, 'blindsr_unet': BlindSRUNet}` and `build(name, **cfg)`. Adding an arch means one folder plus one registry line."],
+        }),
+        F("edsr.py", "split", "EDSRLite.", {
+          from: [["SISR/sisr_model.py", "EDSRLite"], ["VSR/vsr_model.py", "EDSRLite (unused copy)"], ["VSR/vsr_model_fast.py", "EDSRLite (unused copy)"]],
+          ch: [
+            "Imports blocks from `common.blocks` and uses `Upsampler(..., act=False)` so the `tail.0.N` keys stay the same.",
+            "Adds `arch_config()` → `{'name': 'edsr', 'scale', 'n_feats', 'n_resblocks', 'k'}`.",
+            "The two VSR copies of EDSRLite aren't imported anywhere (`load_sisr_into_vsr` works on raw keys), so they're deleted.",
+          ],
+        }),
+        D("blindsr_unet", "Degradation-conditioned UNet. Lines 60–390 of sisr_model.py, 9 classes in one file today.", [
+          F("__init__.py", "new", "Exports `BlindSRUNet`, `PRESETS`, `BlindSRConfig`."),
+          F("layers.py", "split", "Conditioned conv building blocks.", {
+            from: [["SISR/sisr_model.py", "LayerNorm2d, FiLM, CondGatedDWBlock, Downsample, UpsampleFuse, CondStage"]],
+          }),
+          F("attention.py", "split", "Windowed attention bottleneck.", {
+            from: [["SISR/sisr_model.py", "WindowAttention2D, BottleneckAttentionBlock, AttnBottleneck"]],
+          }),
+          F("degradation_encoder.py", "split", "", { from: [["SISR/sisr_model.py", "DegradationEncoder"]] }),
+          F("model.py", "split", "BlindSRUNet itself.", {
+            from: [["SISR/sisr_model.py", "BlindSRUNet"]],
+            ch: [
+              "Attribute names stay unchanged (`deg_encoder`, `stem`, `enc1..3`, `down1/2`, `bottleneck`, `up1/2`, `dec1/2`, `pre_out`, `sr_head`, `out_scale`), so state-dict keys are unchanged.",
+              "Adds `arch_config()`, so checkpoints record the full config and inference no longer has to reverse-engineer it.",
+            ],
+          }),
+          F("presets.py", "split", "", {
+            from: [["SISR/sisr_model.py", "_PRESETS"]],
+            ch: [
+              "`_PRESETS` becomes the public `PRESETS`. `infer_sisr_gan_unet.py` imports the private name today.",
+              "`BlindSRConfig` dataclass with `from_preset(name, **overrides)`.",
+            ],
+          }),
+        ]),
+        F("factory.py", "split", "Build a generator from args, or from a checkpoint.", {
+          from: [
+            ["SISR/sisr_model.py", "make_generator"],
+            ["SISR/infer_sisr_gan_unet.py", "infer_edsr_from_state, infer_unet_from_state, infer_arch_and_config, build_model_from_inferred"],
+            ["SISR/infer_sisr_gan.py", "infer_arch_from_state (older EDSR-only version)"],
+          ],
+          ch: [
+            "`make_generator(args)`: the 15-line chain of `int(getattr(args, 'x', 0) or cfg['x'])` becomes `BlindSRConfig.from_preset(args.model_preset, **non_zero_overrides(args))`.",
+            "`build_from_checkpoint(obj, force_arch='auto')` prefers `obj['arch']`, then falls back to state-dict inference (kernel size, n_resblocks, UNet depths) for old checkpoints.",
+          ],
+        }),
+      ]),
+      D("data", "Datasets and their transforms.", [
+        F("__init__.py", "new", ""),
+        F("paired.py", "moved", "Paired LR/HR dataset.", {
+          from: [["SISR/sisr_data_paired.py", "PairedSISRDataset"]],
+          ch: ["`list_images` and `index_by_stem` come from `common.image_io`. The paired crop and flip code moves to `transforms.py`."],
+        }),
+        F("hr_only.py", "moved", "HR-only dataset that synthesises LR on the fly via the degradation pipeline.", {
+          from: [["SISR/sisr_data_unpaired.py", "UnpairedSISRDataset"]],
+          ch: [
+            "Renamed to `HROnlySISRDataset` (it isn't really \"unpaired\"), with an `UnpairedSISRDataset = HROnlySISRDataset` alias.",
+            "`from degradation_modules.sisr_random_degrade import degrade_from_hr`, which only works when cwd=`SISR/`, becomes `from nigmo_sr.sisr.degradation import degrade_from_hr`.",
+          ],
+          code: `# before (cwd must be SISR/)
+from degradation_modules.sisr_random_degrade import degrade_from_hr
+# after (works from anywhere, incl. Colab)
+from nigmo_sr.sisr.degradation import degrade_from_hr`,
+        }),
+        F("transforms.py", "split", "Crop, pad and colour-jitter helpers shared by all three datasets.", {
+          from: [
+            ["SISR/sisr_data_unpaired.py", "_reflect_pad, _random_crop, _center_crop, _hue_shift, _apply_shared_color_jitter"],
+            ["SISR/sisr_data.py", "TileSRDataset._center_or_random_crop"],
+            ["SISR/sisr_data_paired.py", "paired crop / flip logic"],
+          ],
+        }),
+        F("synthetic.py", "moved", "Bicubic downscale + blur/noise dataset.", {
+          from: [["SISR/sisr_data.py", "TileSRDataset"]],
+          ch: ["Only `quick_test.py` uses it. `train_sisr.py` imports it but never uses it. Keep it if you still want it, otherwise delete."],
+        }),
+      ]),
+      D("degradation", "Synthetic LR degradation, formerly degradation_modules/.", [
+        F("__init__.py", "new", "Public API.", { ch: ["Exports `degrade_from_hr`, `apply_preset`, `list_presets`, `filters`."] }),
+        F("filters.py", "moved", "Every PIL/numpy filter: echo, bloom, chroma, smear, emboss, halo, CA, jpeg, resize.", {
+          from: [["SISR/degradation_modules/degrade_filters.py", "all"], ["SISR/degradation_modules/random_degrade.py", "older duplicate copies of place_on_canvas, composite_*, apply_echo_effect, blend_lighten, shift_channel…"]],
+          ch: ["Content unchanged. This becomes the single source for filter implementations, used by the training pipeline and the lab app alike."],
+        }),
+        F("pipeline.py", "moved", "Samples and applies preset step lists.", {
+          from: [["SISR/degradation_modules/random_degrade_wpresets.py", "RESAMPLE_MAP, _sample_value, _sample_step, _should_apply, _resize_with_step, apply_step, _choose_preset, _run_preset, degrade_for_sisr"]],
+          ch: [
+            "Move the mid-file `from .degrade_filters import (...)` (line 59, after function defs) to the top.",
+            "Drop the duplicate `RESAMPLE_MAP` and import it from `filters.py`.",
+            "`apply_step`'s long if/elif chain becomes a `STEP_HANDLERS = {'echo': ..., 'jpeg': ...}` dict, so adding a filter type is one entry.",
+          ],
+        }),
+        F("api.py", "moved", "`degrade_from_hr`, the entry point the HR-only dataset calls.", {
+          from: [["SISR/degradation_modules/sisr_random_degrade.py", "_seed_context, degrade_from_hr"]],
+        }),
+        F("preview.py", "split", "CLI to write N degraded variations of one image, plus a CSV log.", {
+          from: [["SISR/degradation_modules/random_degrade_wpresets.py", "main, process_once, INPUT_PATH, NUM_VARIATIONS, LOG_PATH"]],
+          ch: ["`python -m nigmo_sr.sisr.degradation.preview img.png --preset X -n 25`, replacing the hard-coded `INPUT_PATH = \"min_000001.png\"`."],
+        }),
+        D("presets", "Preset data, kept as Python literal dicts so the lab's AST-based editor keeps working.", [
+          F("__init__.py", "new", "Resource lookup.", {
+            ch: [
+              "`training_presets_path()` via `importlib.resources`. `gan_hronly` uses it to snapshot presets into the experiment folder, replacing the cwd-relative `shutil.copy(\"degradation_modules/degrade_presets.py\", …)`.",
+              "`load_training_presets()` / `load_lab_scripts()`.",
+            ],
+          }),
+          F("training.py", "moved", "Step-list presets sampled during training.", { from: [["SISR/degradation_modules/degrade_presets.py", "PRESETS"]] }),
+          F("lab_scripts.py", "moved", "Filter scripts saved from the lab app.", { from: [["SISR/degradation_modules/all_presets.py", "APP_PRESETS"]] }),
+        ]),
+      ]),
+      D("train", "SISR trainers: the loop code only. Helpers live in common/ and gan_step.py.", [
+        F("__init__.py", "new", ""),
+        F("cli.py", "new", "Subcommand dispatcher used by scripts/train_sisr.py and the console script.", {
+          ch: ["`supervised` → `supervised.main`, `gan` → `gan_paired.main`, `gan-hronly` → `gan_hronly.main`. Handles `--config`."],
+        }),
+        F("args.py", "new", "Composable argparse groups.", {
+          from: [["SISR/train_sisr.py", "parse_args"], ["SISR/train_sisr_gan.py", "parse_args"], ["SISR/train_sisr_gan_hronly.py", "parse_args (88 flags)"]],
+          ch: [
+            "Groups: `add_data_args` (host, data_root, dataset, scale, hr_crop, crop_mode), `add_arch_args` (arch, model_preset, base_ch…), `add_loss_args`, `add_gan_args`, `add_val_args`, `add_ckpt_args`. Each trainer composes the groups it needs.",
+            "SISR's `--expname` and VSR's `--exp_name` become `--exp_name`, with `--expname` kept as an alias.",
+          ],
+        }),
+        F("supervised.py", "moved", "Non-GAN composite-loss training.", {
+          from: [["SISR/train_sisr.py", "main, validate"]],
+          ch: [
+            "`load_resume` and `load_pretrained` move to `common.checkpoint`. The unused `TileSRDataset` import goes.",
+            "Uses `make_generator`, so it can train BlindSRUNet too (today it's EDSR-only).",
+          ],
+        }),
+        F("gan_paired.py", "moved", "Paired LR/HR GAN training.", {
+          from: [["SISR/train_sisr_gan.py", "main"]],
+          ch: [
+            "Today this hard-codes `EDSRLite(...)`. Switching to `archs.factory.make_generator(args)` lets paired GAN train BlindSRUNet with no extra work.",
+            "The D/G update block is replaced by `gan_step()`.",
+          ],
+        }),
+        F("gan_hronly.py", "moved", "HR-only GAN training with on-the-fly degradations, clean and degraded validation, and LR-aug dumps.", {
+          from: [["SISR/train_sisr_gan_hronly.py", "main"]],
+          ch: [
+            "534 lines → roughly 250 once logging, saving, validation and the GAN step move out.",
+            "The preset snapshot uses `presets.training_presets_path()`.",
+          ],
+        }),
+        F("gan_step.py", "new", "The shared D-step / G-step.", {
+          from: [["SISR/train_sisr_gan.py", "D/G update in main"], ["SISR/train_sisr_gan_hronly.py", "D/G update in main"]],
+          ch: [
+            "The hinge + feature-matching + `ramp(adv_warmup)` code is duplicated almost line for line between the two GAN trainers.",
+            "`gan_step(G, D, lr, hr, recon_loss, opts, scalers, step, cfg) -> dict` of loss values for logging.",
+          ],
+        }),
+        F("validate.py", "merged", "", {
+          from: [["SISR/train_sisr.py", "validate"], ["SISR/train_sisr_gan.py", "validate"], ["SISR/train_sisr_gan_hronly.py", "validate"]],
+          ch: ["One `validate(model, loader, device, lpips=None, save_dir=None, step=None, max_save=…)` returning a dict."],
+        }),
+      ]),
+      D("inference", "", [
+        F("__init__.py", "new", ""),
+        F("cli.py", "new", "Argparse for infer_sisr.py and batch_infer_sisr.py."),
+        F("loader.py", "merged", "", {
+          from: [["SISR/infer_sisr_gan.py", "load_generator"], ["SISR/infer_sisr_gan_unet.py", "load_generator"]],
+          ch: ["One `load_generator(path, device, force_arch='auto')` built on `archs.factory.build_from_checkpoint`."],
+        }),
+        F("tiling.py", "merged", "Whole-image and tiled batched forward passes.", {
+          from: [["SISR/infer_sisr_gan.py", "forward_whole, forward_tiled_batched"], ["SISR/infer_sisr_gan_unet.py", "forward_whole, forward_tiled_batched"]],
+        }),
+        F("runner.py", "split", "Folder loop: batching, async saving, timing.", {
+          from: [["SISR/infer_sisr_gan_unet.py", "main() body"], ["SISR/infer_sisr_gan.py", "main() body"]],
+          ch: ["`run_folder(G, in_dir, out_dir, cfg)`, reused by `batch_infer_sisr.py` so the model is loaded only once."],
+        }),
+      ]),
+    ]),
+
+    D("vsr", "Video SR: three architecture families sharing data, training and inference plumbing.", [
+      F("__init__.py", "new", ""),
+      D("archs", "One folder per architecture family, plus a registry and checkpoint sniffing.", [
+        F("__init__.py", "new", "Registry and arch detection.", {
+          from: [["VSR/vsr_infer_fast.py", "arch / depth detection inside load_generator"], ["VSR/train_vsr_gan.py", "_looks_like_vsr, _looks_like_sisr"]],
+          ch: [
+            "`ARCHS = {'vsrnet': VSRNet, 'propvsr': PropVSRNet, 'basicvsrpp': BasicVSRPP}`.",
+            "`detect_arch(state_dict)` sniffs keys: `spynet.` → basicvsrpp, `flow.net.` → propvsr, `align.net.` → vsrnet, `post_refine.` → causal_post=True.",
+            "`build_from_checkpoint(obj, **overrides)` prefers `obj['arch']`.",
+          ],
+        }),
+        D("vsrnet", "Sliding-window VSR (temporal_mode offset_attn / stack_only).", [
+          F("__init__.py", "new", ""),
+          F("align.py", "split", "Offset-based feature alignment.", {
+            from: [["VSR/vsr_model.py", "OffsetAlign"], ["VSR/vsr_model_fast.py", "OffsetAlign grid cache"]],
+            ch: [
+              "Keep `vsr_model.py`'s maths, including the `lr_train_crop` flow rescale. The fast copy dropped it and produces different output.",
+              "Add only the base-grid cache (via `common.flow.BaseGridCache`).",
+            ],
+          }),
+          F("fusion.py", "split", "", { from: [["VSR/vsr_model.py", "TemporalAttention"]] }),
+          F("model.py", "split", "VSRNet.", {
+            from: [["VSR/vsr_model.py", "VSRNet"], ["VSR/vsr_infer_fast.py", "_vsr_forward_from_feats"]],
+            ch: [
+              "**Bug fix:** in `stack_only` mode, `forward()` creates `nn.Conv2d(...)` on every call: random weights that are never trained or saved. The fix registers `self.reduce` in `__init__`. Old stack_only checkpoints never had a learned reduce, so there is nothing to preserve.",
+              "`_vsr_forward_from_feats` (feature-cache streaming) becomes the method `VSRNet.forward_from_feats()`, since it reaches into the model's internals anyway.",
+              "`Upsampler(..., act=True)`. Adds `arch_config()`.",
+            ],
+          }),
+        ]),
+        D("propvsr", "Bidirectional propagation VSR with the optional causal post-trunk refiner.", [
+          F("__init__.py", "new", ""),
+          F("lr_flow.py", "split", "Tiny LR→LR flow estimator that outputs normalized offsets.", { from: [["VSR/vsr_model.py", "LRFlow"]] }),
+          F("refiner.py", "split", "", { from: [["VSR/vsr_model.py", "CausalPostTrunkRefiner"]], ch: ["Zero-init identity behaviour is unchanged."] }),
+          F("model.py", "split", "PropVSRNet.", {
+            from: [["VSR/vsr_model.py", "PropVSRNet"], ["VSR/vsr_infer_fast.py", "_prop_forward_from_cached"]],
+            ch: [
+              "Warping comes from `common.flow.warp_normalized`.",
+              "`forward()` has four different return shapes depending on `return_aux` / `return_state`. Add `forward_full() -> PropVSROutput(out, aux, state)` (NamedTuple) and keep `forward()` as a thin wrapper, so call sites can migrate gradually.",
+              "`_prop_forward_from_cached` becomes the method `PropVSRNet.forward_from_cached_feats()`.",
+              "Adds `arch_config()` (scale, n_feats, n_resblocks, T, prop_blocks, causal_post, causal_post_blocks).",
+            ],
+          }),
+        ]),
+        D("basicvsrpp", "Self-contained BasicVSR++ (no MMCV). Split from a 773-line file.", [
+          F("__init__.py", "new", "Exports `BasicVSRPP` (plus the alias `BasicVSRPlusPlusRepo`)."),
+          F("blocks.py", "split", "", {
+            from: [["VSR/basicvsrpp_model.py", "ResidualBlockNoBN, ResidualBlocksWithInputConv, PixelShufflePack"]],
+            ch: ["Kept separate from `common.blocks` on purpose: different init (kaiming × 0.1), LeakyReLU, and key names that must match official BasicVSR++ weights."],
+          }),
+          F("spynet.py", "split", "Optical flow network and official weight loading.", {
+            from: [["VSR/basicvsrpp_model.py", "SPyNetConvModule, SPyNetBasicModule, SPyNet"]],
+          }),
+          F("alignment.py", "split", "Flow-guided deformable alignment.", {
+            from: [["VSR/basicvsrpp_model.py", "SecondOrderDeformableAlignment, deform_conv2d import guard"]],
+          }),
+          F("model.py", "split", "", {
+            from: [["VSR/basicvsrpp_model.py", "BasicVSRPlusPlusRepo"]],
+            ch: ["Renamed `BasicVSRPP`, with the old name kept as an alias. `flow_warp` comes from `common.flow.warp_pixels`."],
+          }),
+          F("weights.py", "split", "Cross-mode pretrained loading.", {
+            from: [["VSR/basicvsrpp_model.py", "_feature_body_prefix, load_pretrained_flexible, load_basicvsrpp_checkpoint"], ["VSR/train_basicvsrpp.py", "load_pretrained_model"]],
+            ch: ["`extract_generator_state` comes from `common.checkpoint` and is no longer duplicated here."],
+          }),
+        ]),
+      ]),
+      D("data", "", [
+        F("__init__.py", "new", ""),
+        F("windows.py", "moved", "T-frame window datasets for VSRNet and PropVSR, including the causal unroll.", {
+          from: [["VSR/vsr_data_paired.py", "PairedVSRSeqDataset, ValVSRSequenceLoader"]],
+        }),
+        F("clips.py", "moved", "Long-clip datasets for BasicVSR++ (flips, transpose, temporal reverse).", {
+          from: [["VSR/basicvsrpp_data.py", "BasicVSRPPClipDataset, BasicVSRPPValDataset"]],
+        }),
+        F("scan.py", "merged", "Sequence-folder scanning and paired-crop maths shared by both datasets.", {
+          from: [["VSR/vsr_data_paired.py", "list_seq_dirs, _paired_crop_boxes"], ["VSR/basicvsrpp_data.py", "_list_dirs"]],
+          ch: ["Both datasets read the same `HR/<seq>/*.png` / `LR/<seq>/*.png` layout, so scanning and crop-box maths are written once."],
+        }),
+      ]),
+      D("train", "VSR trainers.", [
+        F("__init__.py", "new", ""),
+        F("cli.py", "new", "Subcommands `gan` and `basicvsrpp`."),
+        F("args.py", "new", "Argparse groups plus argument validation.", {
+          from: [["VSR/train_vsr_gan.py", "argparse block + 20-line ap.error validation"], ["VSR/train_basicvsrpp.py", "argparse block + crop validation"]],
+          ch: ["`validate_gan_args(args)` / `validate_bvsrpp_args(args)` hold the causal_post / bptt / crop checks, so they're testable and readable."],
+        }),
+        F("gan.py", "moved", "GAN training for VSRNet, PropVSR and PropVSR+causal.", {
+          from: [["VSR/train_vsr_gan.py", "main"]],
+          ch: [
+            "848 lines → roughly 350 once temporal, weight-init, validation and logging helpers move out.",
+            "Keep `opt_G` param order (G, then temp_loss) and the optional `post_refine` param group exactly, for resume compatibility.",
+            "Only archive the experiment folder when *not* resuming, matching SISR.",
+          ],
+        }),
+        F("temporal.py", "split", "Causal unroll, BPTT, temporal-D batching and freeze policies.", {
+          from: [["VSR/train_vsr_gan.py", "_legacy_generator_triplet, _causal_generator_unroll, _training_sequences, _temporal_disc_batch, _apply_generator_freeze_policy"]],
+          ch: ["These are pure functions of (G, stacks, args), so they can get unit tests for the burn-in and BPTT window maths."],
+        }),
+        F("init_weights.py", "split", "Pretrained loading for the GAN trainer.", {
+          from: [["VSR/train_vsr_gan.py", "load_sisr_into_vsr, load_pretrained_G_flex, load_pretrained_discriminators"]],
+          ch: ["`load_sisr_into_vsr` depends on SISR EDSR key names (`head`, `body.N`, `tail.0.*`, `tail.1`). Add a test that builds an EDSRLite, saves it, and checks the copied-tensor count."],
+        }),
+        F("basicvsrpp.py", "moved", "BasicVSR++ training loop.", {
+          from: [["VSR/train_basicvsrpp.py", "main"]],
+          ch: ["`charbonnier` → `losses.pixel`, `TeeLogger` → `common.log`, `center_crop_pair` → `validate.py`."],
+        }),
+        F("validate.py", "merged", "Sequence validation for both trainers.", {
+          from: [["VSR/train_vsr_gan.py", "validate, _center_crop_seq, _save_triplets_seq"], ["VSR/train_basicvsrpp.py", "validate, center_crop_pair"]],
+        }),
+      ]),
+      D("distill", "PropVSR trunk-depth distillation. Split from a 609-line file.", [
+        F("__init__.py", "new", "Exports `distill_propvsr`, `smart_depth_remap_pretrained`, `infer_trunk_depth`."),
+        F("remap.py", "split", "Teacher → student trunk-depth mapping.", {
+          from: [["VSR/distill.py", "_TRUNK_RE, infer_trunk_depth, depth_map, initialize_student_from_teacher, _model_family_from_keys, _check_depth_remap_compatibility, smart_depth_remap_pretrained"]],
+        }),
+        F("calibration.py", "split", "Random same-crop T-frame windows from videos and image sequences.", {
+          from: [["VSR/distill.py", "_Source, CalibrationSampler"]],
+          ch: ["Uses `common.video_io` rather than its own cv2 code."],
+        }),
+        F("kd.py", "split", "Knowledge distillation loop and cache.", {
+          from: [["VSR/distill.py", "_center_fused, _run_trunk_with_taps, _feature_taps, distill_propvsr, _checkpoint_signature, default_distill_path, _cache_matches, load_generator_state"]],
+          ch: ["`make_base_grid` / `warp_with_flow` / `extract_generator_state` copies are deleted and imported from `common`."],
+        }),
+      ]),
+      D("inference", "", [
+        F("__init__.py", "new", ""),
+        F("cli.py", "new", "Argparse for scripts/infer_vsr.py."),
+        F("loader.py", "merged", "Load any VSR checkpoint, optionally distilling it first.", {
+          from: [["VSR/vsr_infer_fast.py", "load_generator"], ["VSR/basicvsrpp_infer_fast.py", "load_model"], ["VSR/vsr_infer.py", "load_generator"]],
+          ch: ["The 15-parameter `load_generator(...)` becomes `load_vsr_model(path, device, overrides: dict, precision, distill: DistillCfg | None)`."],
+        }),
+        F("sliding.py", "moved", "Streaming sliding-window inference with feature cache and causal state.", {
+          from: [["VSR/vsr_infer_fast.py", "stream_sequence_SR_fast"], ["VSR/vsr_infer.py", "stream_sequence_SR (superseded)"]],
+        }),
+        F("chunked.py", "moved", "Overlapping-chunk whole-clip inference for BasicVSR++.", {
+          from: [["VSR/basicvsrpp_infer_fast.py", "infer_sequence_chunked"]],
+        }),
+        F("runner.py", "merged", "Video and image-sequence processing, written once.", {
+          from: [["VSR/vsr_infer_fast.py", "process_video, process_image_sequence"], ["VSR/basicvsrpp_infer_fast.py", "process_video, process_sequence"], ["VSR/vsr_infer.py", "process_video, process_image_sequence"]],
+          ch: ["Takes a strategy `infer_fn(frames) -> frames` (sliding vs chunked), so ffmpeg piping, UTVideo AVI output and PNG writing exist once, not three times."],
+        }),
+      ]),
+    ]),
+
+    D("apps", "Interactive tools. Kept inside the package so they import filters normally.", [
+      F("__init__.py", "new", ""),
+      D("degrade_lab", "Image Script Lab (Tk GUI). Split from a 1294-line file.", [
+        F("__init__.py", "new", ""),
+        F("__main__.py", "split", "", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "main"]],
+          ch: ["Launch with `python -m nigmo_sr.apps.degrade_lab` or `nigmo-degrade-lab`."],
+        }),
+        F("app.py", "split", "Main window: layout, shortcuts, preset menu, open/save/run.", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "App (_build_ui, _bind_shortcuts, on_preset_selected, open_image, save_output, run_script…)"]],
+          ch: ["About 550 lines → about 350 once the dialogs and the script sandbox move out."],
+        }),
+        F("dialogs.py", "split", "The two modal dialogs, with their nested callbacks.", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "App.save_preset, App.export_to_degrade_presets (browse / refresh_preview / commit closures)"]],
+        }),
+        F("viewport.py", "split", "Zoom and pan image canvas.", { from: [["SISR/degradation_modules/image_script_lab.py", "ImageViewport"]] }),
+        F("sandbox.py", "split", "Runs user filter scripts with the filter functions in scope.", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "ScriptExecutionError, App.execute_user_script"]],
+          ch: ["`from degrade_filters import (...)` (which only works when launched from that folder) becomes `from nigmo_sr.sisr.degradation import filters`."],
+        }),
+        F("script_compiler.py", "split", "Translates a lab script, via AST, into a degrade-preset step list and upserts it into presets/training.py.", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "_static_value, _call_basename, _arguments_for_call, _fixed_range, _make_step, _HELPER_EXPORT_SPECS, _target_names, _looks_like_image_call, _infer_resize_factor, _extract_step_from_call, _nested_input_call, _extract_call_chain, script_to_degrade_steps, _format_step, format_degrade_preset_entry, _line_start_offsets, _absolute_offset, upsert_degrade_preset"]],
+          ch: [
+            "Pure Python with no Tk, so it can be unit-tested (round-trip every lab preset).",
+            "Default target: `presets.training_presets_path()` instead of `APP_DIR / 'degrade_presets.py'`.",
+          ],
+        }),
+        F("preset_store.py", "split", "Reading and writing lab presets.", {
+          from: [["SISR/degradation_modules/image_script_lab.py", "_read_literal_mapping, _write_all_presets, BUILTIN_PRESETS, DEFAULT_SCRIPT, LEGACY_PRESETS_FILE migration, App._load_user_presets/_save_user_presets"]],
+          ch: ["`ALL_PRESETS_FILE` points at `sisr/degradation/presets/lab_scripts.py`."],
+        }),
+      ]),
+    ]),
+  ]),
+  ], { s: null }),
+
+  D("tests", "New. The Phase 0 safety net plus fast smoke tests. pytest, CPU-only, runs in under a minute.", [
+    F("conftest.py", "new", "Fixtures: a temp folder of generated images and sequences, and fixed seeds."),
+    F("test_checkpoint_compat.py", "new", "The most important file in the refactor.", {
+      ch: [
+        "Before moving anything, dump `state_dict()` keys and shapes for each arch config (EDSR x1/x2/x4, BlindSRUNet tiny…xl, VSRNet, PropVSR ± causal_post, BasicVSR++ native/output_quarter × x1/x2/x4) into `tests/fixtures/*.json`.",
+        "After the refactor, the new classes must produce identical key/shape sets. This catches the Upsampler ReLU-index trap immediately.",
+      ],
+    }),
+    F("test_numerics.py", "new", "Fixed-seed forwards of every arch and every loss must match the pre-refactor outputs to 1e-6.", {
+      ch: ["This proves that the `GradientLoss` / `FrequencyLoss` variants and the shared blocks reproduce the old code exactly."],
+    }),
+    F("test_degradation.py", "new", "", {
+      ch: ["`degrade_from_hr` with a seed is deterministic. Every preset in `presets/training.py` runs on a 64×64 image. `script_compiler` round-trips the lab scripts."],
+    }),
+    F("test_data_smoke.py", "moved", "Builds each dataset on the temp folder and checks LR/HR shapes per scale.", {
+      from: [["SISR/quick_test.py", "TileSRDataset + CompositeLoss sanity check"]],
+    }),
+  ], { open: false }),
+]);
+
+/* Old repo: fate + line count. Destinations are computed from NEW's `from` refs. */
+const OLD = [
+  ["README.md", "rewrite", 2],
+  ["SISR/_infer.bat", "merged"], ["SISR/_infer_unet.bat", "merged"], ["SISR/_train.bat", "moved"], ["SISR/_train_gan.bat", "moved"], ["SISR/_train_HRaug.bat", "moved"],
+  ["SISR/batchLR.py", "rewrite", 62],
+  ["SISR/checkpoints/extract_G_from_GD.py", "rewrite", 8], ["SISR/checkpoints/null", "deleted"],
+  ["SISR/data/null", "deleted"],
+  ["SISR/degradation_modules/all_presets.py", "moved", 15],
+  ["SISR/degradation_modules/degrade_filters.py", "moved", 414],
+  ["SISR/degradation_modules/degrade_presets.py", "moved", 78],
+  ["SISR/degradation_modules/image_script_lab.py", "split", 1294],
+  ["SISR/degradation_modules/random_degrade.py", "deleted", 612, "Pre-preset standalone generator with its own duplicate copies of the filter functions. Nothing imports it, and the preset pipeline supersedes it. It stays in git history."],
+  ["SISR/degradation_modules/random_degrade_wpresets.py", "split", 280],
+  ["SISR/degradation_modules/sisr_random_degrade.py", "moved", 86],
+  ["SISR/gan_losses.py", "merged", 20, "Byte-identical to VSR/gan_losses.py."],
+  ["SISR/infer_sisr_gan.py", "merged", 255, "Superseded by infer_sisr_gan_unet.py, which already handles EDSR."],
+  ["SISR/infer_sisr_gan_unet.py", "split", 451],
+  ["SISR/lpips_metric.py", "merged", 65, "Byte-identical to the VSR copy."],
+  ["SISR/metrics.py", "merged", 26, "Byte-identical to the VSR copy."],
+  ["SISR/models/null", "deleted"],
+  ["SISR/quick_test.py", "moved", 28],
+  ["SISR/sisr_data.py", "moved", 109],
+  ["SISR/sisr_data_paired.py", "moved", 198],
+  ["SISR/sisr_data_unpaired.py", "split", 246],
+  ["SISR/sisr_discriminator.py", "merged", 41, "Identical to the VSR copy apart from a comment."],
+  ["SISR/sisr_losses.py", "split", 120, "Split per loss type. Gradient and frequency losses differ from the VSR versions and become variants."],
+  ["SISR/sisr_model.py", "split", 412],
+  ["SISR/train_sisr.py", "split", 258],
+  ["SISR/train_sisr_gan.py", "split", 341],
+  ["SISR/train_sisr_gan_hronly.py", "split", 534],
+  ["VSR/_infer_fast.bat", "moved"], ["VSR/_train.bat", "moved"], ["VSR/_train_bvsrpp.bat", "moved"],
+  ["VSR/basicvsrpp_data.py", "moved", 178],
+  ["VSR/basicvsrpp_infer_fast.py", "split", 281],
+  ["VSR/basicvsrpp_model.py", "split", 773],
+  ["VSR/checkpoints/null", "deleted"], ["VSR/data/null", "deleted"],
+  ["VSR/distill.py", "split", 609],
+  ["VSR/gan_losses.py", "merged", 20, "Byte-identical to SISR/gan_losses.py."],
+  ["VSR/lpips_metric.py", "merged", 65, "Byte-identical to the SISR copy."],
+  ["VSR/metrics.py", "merged", 26, "Byte-identical to the SISR copy."],
+  ["VSR/train_basicvsrpp.py", "split", 447],
+  ["VSR/train_vsr_gan.py", "split", 848],
+  ["VSR/vsr_data_paired.py", "moved", 145],
+  ["VSR/vsr_discriminator.py", "merged", 42],
+  ["VSR/vsr_infer.py", "deleted", 270, "Superseded by vsr_infer_fast.py: VSRNet-only, and writes temp PNGs before encoding. Its unique bits were already re-implemented in the fast version."],
+  ["VSR/vsr_infer_fast.py", "split", 648],
+  ["VSR/vsr_losses.py", "split", 191],
+  ["VSR/vsr_model.py", "split", 416],
+  ["VSR/vsr_model_fast.py", "deleted", 192, "Not imported anywhere. Its OffsetAlign also dropped the lr_train_crop rescale, so its maths differs. Only the grid cache idea is kept, in vsrnet/align.py."],
+];
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+const ICON_DIR = '<svg class="ico dir" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.75 2.5h4.1l1.4 1.5h7a.75.75 0 0 1 .75.75v8.5a.75.75 0 0 1-.75.75H1.75a.75.75 0 0 1-.75-.75V3.25a.75.75 0 0 1 .75-.75Z"/></svg>';
+const ICON_FILE = '<svg class="ico file" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M3.5 1.75h6l3 3v9.5h-9z"/><path d="M9.5 1.75v3h3"/></svg>';
+
+const rowsByNewPath = new Map();   // new path -> row el
+const rowsByOldPath = new Map();   // old path -> row el
+const newNodeByPath = new Map();
+const destByOld = new Map();       // old path -> [{path, sym}]
+
+/* ------------------------------------------------------------------ */
+/*  Build new tree                                                     */
+/* ------------------------------------------------------------------ */
+function buildNew(node, parentPath, ul) {
+  const path = parentPath ? parentPath + "/" + node.name : node.name;
+  node.path = path;
+  newNodeByPath.set(path, node);
+  const li = document.createElement("li");
+  const row = document.createElement("div");
+  row.className = "row " + (node.type === "dir" ? "is-dir" : "is-file");
+  row.tabIndex = 0;
+  row.dataset.path = path;
+  row.dataset.tree = "new";
+  const label = node.type === "dir" ? node.name + "/" : node.name;
+  row.innerHTML =
+    `<span class="caret">${node.type === "dir" ? "▶" : ""}</span>${node.type === "dir" ? ICON_DIR : ICON_FILE}` +
+    `<span class="name">${esc(label)}</span>` +
+    (node.s ? `<span class="badge b-${node.s}">${node.s}</span>` : "") +
+    (node.desc ? `<span class="desc">${esc(node.desc.replace(/`/g, ""))}</span>` : "");
+  li.appendChild(row);
+  rowsByNewPath.set(path, row);
+  if (node.type === "dir") {
+    if (!node.open) li.classList.add("collapsed");
+    const child = document.createElement("ul");
+    node.kids.forEach(k => buildNew(k, path, child));
+    li.appendChild(child);
+  } else {
+    node.from.forEach(([old, sym]) => {
+      if (!destByOld.has(old)) destByOld.set(old, []);
+      destByOld.get(old).push({ path, sym });
+    });
+  }
+  ul.appendChild(li);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Build old tree                                                     */
+/* ------------------------------------------------------------------ */
+function buildOld() {
+  const root = { name: "nigmo-sr", kids: new Map(), files: [] };
+  OLD.forEach(([p, fate, lines, note]) => {
+    const parts = p.split("/");
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!cur.kids.has(parts[i])) cur.kids.set(parts[i], { name: parts[i], kids: new Map(), files: [] });
+      cur = cur.kids.get(parts[i]);
+    }
+    cur.files.push({ name: parts[parts.length - 1], path: p, fate, lines, note });
+  });
+  const mk = (d, prefix) => {
+    const li = document.createElement("li");
+    const row = document.createElement("div");
+    row.className = "row is-dir"; row.tabIndex = 0;
+    row.innerHTML = `<span class="caret">▶</span>${ICON_DIR}<span class="name">${esc(d.name)}/</span>`;
+    li.appendChild(row);
+    const ul = document.createElement("ul");
+    [...d.kids.values()].forEach(k => ul.appendChild(mk(k, prefix ? prefix + "/" + k.name : k.name)));
+    d.files.forEach(f => {
+      const fl = document.createElement("li");
+      const r = document.createElement("div");
+      r.className = "row is-file" + (f.fate === "deleted" ? " deleted" : "");
+      r.tabIndex = 0; r.dataset.path = f.path; r.dataset.tree = "old";
+      r.innerHTML = `<span class="caret"></span>${ICON_FILE}<span class="name">${esc(f.name)}</span>` +
+        `<span class="badge b-${f.fate}">${f.fate}</span>` + (f.lines ? `<span class="lines">${f.lines}</span>` : "");
+      rowsByOldPath.set(f.path, r);
+      r._old = f;
+      fl.appendChild(r);
+      ul.appendChild(fl);
+    });
+    li.appendChild(ul);
+    return li;
+  };
+  const top = document.createElement("ul");
+  top.appendChild(mk(root, ""));
+  document.getElementById("oldTree").appendChild(top);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Popup                                                              */
+/* ------------------------------------------------------------------ */
+const pop = document.getElementById("pop");
+let pinnedRow = null, hideTimer = null, currentRow = null;
+const STATUS_TEXT = {
+  new: "New file", moved: "Moved, imports updated", split: "Carved out of a larger file", merged: "Duplicates merged into one",
+  rewrite: "Substantially rewritten", deleted: "Deleted",
+};
+
+function popNew(node) {
+  let h = `<div class="p-head"><div><div class="p-path">${esc(node.path.replace(/^nigmo-sr\//, ""))}${node.type === "dir" ? "/" : ""}</div></div><button class="p-close" aria-label="Close">×</button></div>`;
+  if (node.s) h += `<span class="badge b-${node.s}">${node.s}</span> <span style="color:var(--muted);font-size:12.5px">${STATUS_TEXT[node.s]}</span>`;
+  if (node.desc) h += `<div class="p-desc">${fmt(node.desc)}</div>`;
+  if (node.type === "dir") {
+    const n = countFiles(node);
+    h += `<div class="p-foot">${n} file${n === 1 ? "" : "s"} inside · click to ${rowsByNewPath.get(node.path).parentElement.classList.contains("collapsed") ? "expand" : "collapse"}</div>`;
+    return h;
+  }
+  if (node.from.length) {
+    h += `<h4>Code comes from</h4><ul class="src">` + node.from.map(([o, s]) =>
+      `<li><span class="o">${esc(o)}</span>${s ? `<span class="sym">${esc(s)}</span>` : ""}</li>`).join("") + `</ul>`;
+  }
+  if (node.ch.length) h += `<h4>Changes</h4><ul>` + node.ch.map(c => `<li>${fmt(c)}</li>`).join("") + `</ul>`;
+  if (node.code) h += `<h4>Sketch</h4><pre><code>${esc(node.code)}</code></pre>`;
+  if (!node.from.length && !node.ch.length && !node.code) h += `<div class="p-foot">Package marker / re-exports.</div>`;
+  h += `<div class="p-foot">${pinnedRow ? "Pinned · Esc or × to close" : "Click to pin"}</div>`;
+  return h;
+}
+function popOld(f) {
+  const dests = destByOld.get(f.path) || [];
+  let h = `<div class="p-head"><div class="p-path">${esc(f.path)}</div><button class="p-close" aria-label="Close">×</button></div>`;
+  h += `<span class="badge b-${f.fate}">${f.fate}</span> <span style="color:var(--muted);font-size:12.5px">${STATUS_TEXT[f.fate]}${f.lines ? " · " + f.lines + " lines today" : ""}</span>`;
+  if (f.note) h += `<div class="p-desc">${fmt(f.note)}</div>`;
+  if (dests.length) {
+    h += `<h4>${f.fate === "deleted" ? "What survives, and where" : "Goes to"}</h4><ul class="src">` + dests.map(d =>
+      `<li><span class="o">${esc(d.path.replace(/^nigmo-sr\//, ""))}</span>${d.sym ? `<span class="sym">${esc(d.sym)}</span>` : ""}</li>`).join("") + `</ul>`;
+  } else if (f.fate === "deleted") {
+    h += `<div class="p-desc" style="color:var(--muted)">Nothing to carry over.</div>`;
+  }
+  h += `<div class="p-foot">Click to reveal ${dests.length ? "these files" : ""} in the proposed tree</div>`;
+  return h;
+}
+function countFiles(node) { return node.type === "file" ? 1 : node.kids.reduce((a, k) => a + countFiles(k), 0); }
+
+function placePop(row) {
+  const r = row.getBoundingClientRect();
+  const name = row.querySelector(".name").getBoundingClientRect();
+  pop.style.left = "0px"; pop.style.top = "0px";
+  const pw = pop.offsetWidth, ph = pop.offsetHeight, vw = innerWidth, vh = innerHeight, m = 12;
+  let left = Math.min(Math.max(m, name.left), vw - pw - m);
+  let top = r.bottom + 6;
+  if (top + ph > vh - m) top = r.top - ph - 6;
+  top = Math.min(Math.max(m, top), Math.max(m, vh - ph - m));
+  pop.style.left = left + "px"; pop.style.top = top + "px";
+}
+function showPop(row) {
+  clearTimeout(hideTimer);
+  if (pinnedRow && pinnedRow !== row) return;
+  currentRow = row;
+  pop.innerHTML = row.dataset.tree === "old" ? popOld(row._old) : popNew(newNodeByPath.get(row.dataset.path));
+  pop.classList.add("show");
+  pop.classList.toggle("pinned", pinnedRow === row);
+  placePop(row);
+  highlightFor(row);
+}
+function hidePop(force) {
+  if (pinnedRow && !force) return;
+  hideTimer = setTimeout(() => { pop.classList.remove("show", "pinned"); currentRow = null; clearHl(); }, force ? 0 : 140);
+}
+function unpin() { pinnedRow = null; hidePop(true); }
+pop.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+pop.addEventListener("mouseleave", () => hidePop());
+pop.addEventListener("click", e => { if (e.target.closest(".p-close")) unpin(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") unpin(); });
+document.addEventListener("click", e => {
+  if (pinnedRow && !e.target.closest("#pop") && !e.target.closest(".row")) unpin();
+});
+addEventListener("scroll", () => { if (currentRow && pop.classList.contains("show")) placePop(currentRow); }, { passive: true });
+addEventListener("resize", () => { if (currentRow) placePop(currentRow); });
+
+/* ------------------------------------------------------------------ */
+/*  Cross-highlighting                                                 */
+/* ------------------------------------------------------------------ */
+function clearHl() { document.querySelectorAll(".row.hl,.row.hl-inside").forEach(r => r.classList.remove("hl", "hl-inside")); }
+function markAncestors(row) {
+  let li = row.closest("li")?.parentElement?.closest("li");
+  while (li) {
+    if (li.classList.contains("collapsed")) li.firstElementChild.classList.add("hl-inside");
+    li = li.parentElement.closest("li");
+  }
+}
+function highlightFor(row) {
+  clearHl();
+  if (row.dataset.tree === "new") {
+    const node = newNodeByPath.get(row.dataset.path);
+    if (node.type !== "file") return;
+    node.from.forEach(([o]) => { const r = rowsByOldPath.get(o); if (r) { r.classList.add("hl"); markAncestors(r); } });
+  } else if (row.dataset.tree === "old") {
+    (destByOld.get(row.dataset.path) || []).forEach(d => { const r = rowsByNewPath.get(d.path); if (r) { r.classList.add("hl"); markAncestors(r); } });
+  }
+}
+function expandTo(row) {
+  let li = row.closest("li")?.parentElement?.closest("li");
+  while (li) { li.classList.remove("collapsed"); li = li.parentElement.closest("li"); }
+}
+function reveal(rows) {
+  if (!rows.length) return;
+  rows.forEach(expandTo);
+  rows[0].scrollIntoView({ behavior: "smooth", block: "center" });
+  rows.forEach(r => { r.classList.remove("flash"); void r.offsetWidth; r.classList.add("flash"); });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Interaction wiring                                                 */
+/* ------------------------------------------------------------------ */
+function wire(container) {
+  container.addEventListener("mouseover", e => {
+    const row = e.target.closest(".row"); if (!row || row === currentRow) return;
+    if (row.dataset.tree) showPop(row); else hidePop();
+  });
+  container.addEventListener("mouseout", e => {
+    const row = e.target.closest(".row");
+    if (row && !row.contains(e.relatedTarget) && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest("#pop"))) hidePop();
+  });
+  container.addEventListener("focusin", e => { const row = e.target.closest(".row"); if (row && row.dataset.tree) showPop(row); });
+  container.addEventListener("click", e => {
+    const row = e.target.closest(".row"); if (!row) return;
+    const li = row.parentElement;
+    if (row.classList.contains("is-dir")) {
+      li.classList.toggle("collapsed");
+      if (row.dataset.tree) { pinnedRow = null; showPop(row); } else highlightFor(row);
+      return;
+    }
+    if (row.dataset.tree === "old") {
+      const dests = (destByOld.get(row.dataset.path) || []).map(d => rowsByNewPath.get(d.path)).filter(Boolean);
+      reveal(dests);
+      pinnedRow = null; showPop(row);
+      return;
+    }
+    if (pinnedRow === row) { unpin(); return; }
+    pinnedRow = null; showPop(row); pinnedRow = row; pop.classList.add("pinned");
+    pop.querySelector(".p-foot:last-child") && (pop.querySelector(".p-foot:last-child").textContent = "Pinned · Esc or × to close");
+  });
+  container.addEventListener("keydown", e => {
+    const row = e.target.closest(".row"); if (!row) return;
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); row.click(); }
+    if (e.key === "ArrowRight" && row.classList.contains("is-dir")) row.parentElement.classList.remove("collapsed");
+    if (e.key === "ArrowLeft" && row.classList.contains("is-dir")) row.parentElement.classList.add("collapsed");
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Filter                                                             */
+/* ------------------------------------------------------------------ */
+function applyFilter(q) {
+  q = q.trim().toLowerCase();
+  document.querySelectorAll(".tree li").forEach(li => { li.style.display = ""; });
+  document.querySelectorAll(".tree .row").forEach(r => r.classList.remove("dim"));
+  if (!q) return;
+  const match = row => {
+    const p = (row.dataset.path || "").toLowerCase();
+    if (p.includes(q)) return true;
+    if (row.dataset.tree === "new") {
+      const n = newNodeByPath.get(row.dataset.path);
+      if (n.type === "file") return (n.desc + " " + n.from.map(f => f.join(" ")).join(" ") + " " + n.ch.join(" ")).toLowerCase().includes(q);
+    }
+    if (row.dataset.tree === "old") return (row._old.note || "").toLowerCase().includes(q);
+    return false;
+  };
+  document.querySelectorAll(".tree").forEach(tree => {
+    const walk = li => {
+      const row = li.firstElementChild;
+      const ul = li.querySelector(":scope > ul");
+      let any = false;
+      if (ul) [...ul.children].forEach(c => { if (walk(c)) any = true; });
+      const self = row.classList.contains("is-file") && match(row);
+      const dirSelf = row.classList.contains("is-dir") && (row.querySelector(".name").textContent.toLowerCase().includes(q));
+      const keep = self || any || dirSelf;
+      li.style.display = keep ? "" : "none";
+      if (any) li.classList.remove("collapsed");
+      if (dirSelf && !any && ul) { li.classList.remove("collapsed"); [...ul.querySelectorAll("li")].forEach(x => x.style.display = ""); }
+      return keep;
+    };
+    [...tree.querySelector(":scope > ul").children].forEach(walk);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Init                                                               */
+/* ------------------------------------------------------------------ */
+const newUl = document.createElement("ul");
+buildNew(NEW, "", newUl);
+document.getElementById("newTree").appendChild(newUl);
+buildOld();
+wire(document.getElementById("newTree"));
+wire(document.getElementById("oldTree"));
+
+let pyNew = 0, pyInit = 0; rowsByNewPath.forEach((_, p) => { if (p.endsWith("/__init__.py")) pyInit++; else if (p.endsWith(".py")) pyNew++; });
+const pyOld = OLD.filter(o => o[0].endsWith(".py")).length;
+const lines = OLD.reduce((a, o) => a + (o[2] && o[0].endsWith(".py") ? o[2] : 0), 0);
+const biggestOld = Math.max(...OLD.filter(o => o[0].endsWith(".py")).map(o => o[2] || 0));
+document.getElementById("newCount").textContent = `${pyNew} modules + ${pyInit} __init__.py`;
+document.getElementById("stats").innerHTML = [
+  [`${pyOld} → ${pyNew}`, `.py files, smaller and single-purpose (+${pyInit} tiny __init__.py)`],
+  [lines.toLocaleString(), "lines today, across 2 flat folders"],
+  [biggestOld.toLocaleString(), "lines in the biggest file today"],
+  ["4 + 12", "duplicate file pairs + duplicated helpers merged"],
+  ["5 → 2", "inference scripts → CLIs"],
+].map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join("");
+
+document.getElementById("expand").onclick = () => document.querySelectorAll(".tree li").forEach(li => li.classList.remove("collapsed"));
+document.getElementById("collapse").onclick = () => document.querySelectorAll(".tree li").forEach(li => {
+  if (li.parentElement.parentElement.classList.contains("tree")) return; // keep roots open
+  if (li.querySelector(":scope > ul")) li.classList.add("collapsed");
+});
+document.getElementById("q").addEventListener("input", e => applyFilter(e.target.value));
+</script>
+</body>
+</html>
