@@ -91,7 +91,10 @@ def run_user_script(src_img, script):
     stderr = io.StringIO()
     code = compile(script, "<image-script>", "exec")
     with redirect_stdout(stdout), redirect_stderr(stderr):
-        exec(code, {"__builtins__": allowed_builtins}, local_ns)
+        # One namespace for globals and locals, so functions defined in the script
+        # (e.g. process(src_img)) can see the filters and Pillow modules too.
+        local_ns["__builtins__"] = allowed_builtins
+        exec(code, local_ns)
 
     captured = stdout.getvalue() + stderr.getvalue()
 
