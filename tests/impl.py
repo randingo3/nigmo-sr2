@@ -214,7 +214,8 @@ def vsr_clip_val_ds(*a, **kw):
 
 # ----------------------------------------------------------------- inference / weights
 def sisr_forward_tiled(G, img, **kw):
-    return _m("infer_sisr_gan_unet").forward_tiled_batched(G, img, **kw)
+    from nigmo_sr.sisr.inference.tiling import forward_tiled_batched
+    return forward_tiled_batched(G, img, **kw)
 
 
 def sisr_infer_arch(state_dict):
