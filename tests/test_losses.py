@@ -49,6 +49,13 @@ def test_perceptual(fixture_store):
     fixture_store.check("perceptual", _val(loss(pred, target)), rtol=1e-3)
 
 
+def test_vsr_perceptual(fixture_store):
+    seed_all(0)
+    loss = seeded_fill(impl.vsr_perceptual_loss()).eval()
+    pred, target = _pair(4, size=48)
+    fixture_store.check("vsr_perceptual", _val(loss(pred, target)), rtol=1e-3)
+
+
 def test_temporal_losses(fixture_store):
     seed_all(0)
     twc = seeded_fill(impl.temporal_warp_loss(scale=2)).eval()

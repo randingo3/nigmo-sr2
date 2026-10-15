@@ -95,6 +95,12 @@ def perceptual_loss():
     return m.PerceptualLoss()
 
 
+def vsr_perceptual_loss():
+    m = _m("vsr_losses")
+    _no_download_vgg(m)
+    return m.PerceptualLoss()
+
+
 def temporal_warp_loss(**kw):
     return _m("vsr_losses").TemporalWarpConsistencyLoss(**kw)
 
