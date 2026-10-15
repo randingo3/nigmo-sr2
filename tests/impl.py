@@ -178,31 +178,38 @@ def format_degrade_preset_entry(name, desc, steps):
 
 # ----------------------------------------------------------------- datasets
 def paired_sisr_ds(**kw):
-    return _m("sisr_data_paired").PairedSISRDataset(**kw)
+    from nigmo_sr.sisr.data import PairedSISRDataset
+    return PairedSISRDataset(**kw)
 
 
 def hr_only_sisr_ds(**kw):
-    return _m("sisr_data_unpaired").UnpairedSISRDataset(**kw)
+    from nigmo_sr.sisr.data import HROnlySISRDataset
+    return HROnlySISRDataset(**kw)
 
 
 def synthetic_sisr_ds(**kw):
-    return _m("sisr_data").TileSRDataset(**kw)
+    from nigmo_sr.sisr.data import TileSRDataset
+    return TileSRDataset(**kw)
 
 
 def vsr_window_ds(*a, **kw):
-    return _m("vsr_data_paired").PairedVSRSeqDataset(*a, **kw)
+    from nigmo_sr.vsr.data import PairedVSRSeqDataset
+    return PairedVSRSeqDataset(*a, **kw)
 
 
 def vsr_window_val_ds(*a, **kw):
-    return _m("vsr_data_paired").ValVSRSequenceLoader(*a, **kw)
+    from nigmo_sr.vsr.data import ValVSRSequenceLoader
+    return ValVSRSequenceLoader(*a, **kw)
 
 
 def vsr_clip_ds(*a, **kw):
-    return _m("basicvsrpp_data").BasicVSRPPClipDataset(*a, **kw)
+    from nigmo_sr.vsr.data import BasicVSRPPClipDataset
+    return BasicVSRPPClipDataset(*a, **kw)
 
 
 def vsr_clip_val_ds(*a, **kw):
-    return _m("basicvsrpp_data").BasicVSRPPValDataset(*a, **kw)
+    from nigmo_sr.vsr.data import BasicVSRPPValDataset
+    return BasicVSRPPValDataset(*a, **kw)
 
 
 # ----------------------------------------------------------------- inference / weights

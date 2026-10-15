@@ -1,18 +1,13 @@
-import os, glob, random
-from typing import Optional, Tuple, Dict, List
+"""Paired LR/HR SISR dataset (LR folder optional: falls back to bicubic)."""
+import random
+from typing import Optional, Tuple
 from PIL import Image, ImageFilter
-import torch
 from torch.utils.data import Dataset
 import torch.nn.functional as F
 from torchvision.transforms import functional as TF
 from torchvision.transforms.functional import to_tensor
 
-def list_images(d):
-    exts = (".png",".jpg",".jpeg",".bmp",".webp")
-    return [p for p in glob.glob(os.path.join(d, "*")) if p.lower().endswith(exts)]
-
-def index_by_stem(paths: List[str]) -> Dict[str, str]:
-    return {os.path.splitext(os.path.basename(p))[0]: p for p in paths}
+from ...common.image_io import index_by_stem, list_images
 
 class PairedSISRDataset(Dataset):
     """

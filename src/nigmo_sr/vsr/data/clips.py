@@ -1,34 +1,19 @@
-"""Paired sequence datasets for the standalone BasicVSR++ trainer."""
+"""Long-clip paired sequence datasets for the BasicVSR++ trainer."""
 
 from __future__ import annotations
 
-import glob
 import os
 import random
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms.functional import to_tensor
 
-
-IMG_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")
-
-
-def _list_images(path: str) -> List[str]:
-    return sorted(
-        p for p in glob.glob(os.path.join(path, "*"))
-        if os.path.isfile(p) and p.lower().endswith(IMG_EXTS)
-    )
-
-
-def _list_dirs(path: str) -> List[str]:
-    return sorted(p for p in glob.glob(os.path.join(path, "*")) if os.path.isdir(p))
-
-
-def _by_stem(paths: List[str]) -> Dict[str, str]:
-    return {os.path.splitext(os.path.basename(p))[0]: p for p in paths}
+from ...common.image_io import index_by_stem as _by_stem
+from ...common.image_io import list_dirs as _list_dirs
+from ...common.image_io import list_images as _list_images
 
 
 class BasicVSRPPClipDataset(Dataset):

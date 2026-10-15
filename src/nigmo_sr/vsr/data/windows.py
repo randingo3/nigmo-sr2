@@ -1,22 +1,13 @@
-# vsr_data_paired.py (augmented with sequence dataset)
-import os, glob, random
-from typing import Optional, Tuple, Dict, List
+"""T-frame window datasets for VSRNet / PropVSRNet (incl. causal unroll)."""
+import os, random
 from PIL import Image
 import torch
 from torch.utils.data import Dataset
-import torch.nn.functional as F
 from torchvision.transforms import functional as TF
 from torchvision.transforms.functional import to_tensor
 
-def list_images(d):
-    exts = ('.png','.jpg','.jpeg','.bmp','.webp')
-    return sorted([p for p in glob.glob(os.path.join(d, '*')) if p.lower().endswith(exts)])
-
-def list_seq_dirs(root):
-    return sorted([p for p in glob.glob(os.path.join(root, '*')) if os.path.isdir(p)])
-
-def index_by_stem(paths: List[str]) -> Dict[str, str]:
-    return {os.path.splitext(os.path.basename(p))[0]: p for p in paths}
+from ...common.image_io import index_by_stem, list_images
+from ...common.image_io import list_dirs as list_seq_dirs
 
 def _paired_crop_boxes(lr_w, lr_h, scale, hr_crop):
     lr_crop = hr_crop // scale
