@@ -32,6 +32,16 @@ TEMPORAL_SPECS: List[FilterSpec] = [
                doc="Real MPEG-2 encode/decode: blocking, mosquito noise, GOP pulsing, motion-compensation "
                    "errors. A bitrate cap (> 0 bpp; quantizer then unused) is what makes bad motion search "
                    "(zero / small range / high vector penalty) visible."),
+    FilterSpec("composite_ntsc", "Composite Video (NTSC)", "Temporal", "call", "composite_ntsc",
+               (C("decoder", "2d", ("1d", "2d", "3d"), label="decoder"),
+                C("raster", "ntsc", ("ntsc", "source"), label="raster"),
+                C("chroma_bandwidth", "wide", ("wide", "narrow"), label="chroma bandwidth"),
+                F("comb_threshold", 45.0, 2, 100, 1, label="comb threshold (IRE)"),
+                F("chroma_gain", 1.0, 0, 3, 0.05, label="chroma gain"),
+                F("chroma_phase", 0.0, -45, 45, 1, label="hue error (deg)"),
+                C("frame_phase", 0, (0, 1), label="frame phase")),
+               doc="NTSC composite encode/decode (after ld-decode-tools): dot crawl, rainbowing and "
+                   "hanging dots from separating chroma and luma again."),
 ]
 
 TEMPORAL_SPECS = attach_help(TEMPORAL_SPECS, TEMPORAL_PARAM_HELP)
@@ -66,6 +76,7 @@ EXPORT_OPS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "resize_for_degrade": ("resize", {}),
     "micro_shimmer": ("micro_shimmer", {}),
     "mpeg2": ("mpeg2", {}),
+    "composite_ntsc": ("composite", {}),
 }
 #: Never exported as fixed values: training draws a fresh one per clip.
 NOT_EXPORTED = {"seed"}

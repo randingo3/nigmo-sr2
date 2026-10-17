@@ -6,6 +6,8 @@ values, and a ``probability``. Values are sampled ONCE per clip, so per-frame
 ops (all image ops) are identical on every frame; temporal ops
 (``micro_shimmer``, ``mpeg2``) work across the frames of the clip.
 
+``composite``: NTSC composite round trip (dot crawl, rainbowing); ``decoder`` 1d/2d/3d.
+
 ``mpeg2``: with ``bitrate_bpp`` > 0 the bitrate is capped and ``qscale`` is
 unused; the cap is what makes bad motion search (``motion_est: zero``, small
 ``me_range``, high ``mv_penalty``) show up as ghosting/smearing/stuck grain.
@@ -30,6 +32,16 @@ PRESETS = {
             {"op": "resize", "scale_factor": [2], "resample": ["bilinear"], "probability": 1.0},
             {"op": "unsharp_mask", "radius": (1.0, 2.0), "percent": (80, 200), "threshold": (0, 2), "probability": 0.5},
             {"op": "mpeg2", "bitrate_bpp": (0.08, 0.2), "gop": (12, 30), "bframes": (0, 2), "motion_est": ["zero", "epzs"], "me_range": [0, 8, 4], "mv_penalty": (1.0, 8.0), "probability": 1.0},
+        ],
+    },
+    "ntsc_composite_tv": {
+        "description": "SD picture through NTSC composite: dot crawl, rainbowing and hanging dots, then mild MPEG-2.",
+        "steps": [
+            {"op": "resize", "scale_factor": [2], "resample": ["bicubic", "lanczos"], "probability": 1.0},
+            {"op": "unsharp_mask", "radius": (0.8, 1.5), "percent": (40, 140), "threshold": (0, 2), "probability": 0.5},
+            {"op": "composite", "decoder": ["1d", "2d", "2d", "3d"], "raster": ["source"], "chroma_bandwidth": ["wide", "narrow"],
+             "comb_threshold": (20.0, 70.0), "chroma_gain": (0.85, 1.25), "chroma_phase": (-8.0, 8.0), "probability": 1.0},
+            {"op": "mpeg2", "bitrate_bpp": (0.3, 0.6), "gop": (12, 15), "bframes": [2], "motion_est": ["epzs"], "probability": 0.6},
         ],
     },
     "dvd_interlaced_mild": {

@@ -28,6 +28,38 @@ TEMPORAL_PARAM_HELP: Dict[str, Dict[str, ParamHelp]] = {
         "seed": H("Random pattern. Every value gives a different, equally random shimmer "
                   "(training uses a fresh one for each clip)."),
     },
+    "composite_ntsc": {
+        "decoder": H("How the TV separates colour from brightness again: where the artefacts come from.",
+                     marks={"1d": "Notch filter (cheap TVs, VCRs): rainbows on any fine detail (stripes, text, "
+                                  "fabric) and dots along colour edges.",
+                            "2d": "Line comb (most TVs from the late 80s): vertical detail is clean; rainbows "
+                                  "on diagonals and hanging dots on horizontal colour edges.",
+                            "3d": "Frame comb (high-end): clean while the picture is still, artefacts only "
+                                  "where it moves."}),
+        "raster": H("Pixel grid the composite signal is sampled on.",
+                    marks={"ntsc": "Resample to the 758x480 NTSC raster and back: dots and rainbows sized as on "
+                                   "a real SD picture (HD frames get SD-soft too).",
+                           "source": "The frame's own pixels (one sample per pixel, pattern repeats every 4 px). "
+                                     "No resampling."}),
+        "chroma_bandwidth": H("How much colour detail the encoder keeps.",
+                              marks={"wide": "U/V at 1.3 MHz (studio / good encoder).",
+                                     "narrow": "Q at 0.6 MHz, as in broadcast YIQ: more colour bleed."}),
+        "comb_threshold": H("2D comb: how different neighbouring lines may be (IRE) before the comb stops "
+                            "using them. Only used by the 2D and 3D decoders.",
+                            low="Gives up quickly: chroma left in luma (dots) and lost colour on detail.",
+                            high="Combs across unlike lines: vertical colour smear and hanging dots."),
+        "chroma_gain": H("Decoder saturation.", pivot=1,
+                         low="Washed-out colour (0 = black and white, but dots and rainbows remain in luma).",
+                         high="Oversaturated colour; rainbows get louder too.",
+                         marks={1: "Normal."}),
+        "chroma_phase": H("Decoder hue error (degrees), like a misadjusted tint knob.", pivot=0,
+                          low="Hues rotate one way (skin tones towards magenta).",
+                          high="Hues rotate the other way (skin tones towards green).",
+                          marks={0: "Correct hue."}),
+        "frame_phase": H("Which subcarrier phase the clip starts on. The pattern flips every frame "
+                         "(that is the crawl); this picks which way round it starts.",
+                         marks={0: "Starts on phase A.", 1: "Starts on phase B (the dot pattern inverted)."}),
+    },
     "mpeg2": {
         "qscale": H("Fixed quantizer: how coarsely blocks are coded. Unused when the bitrate cap is above 0.",
                     low="Near transparent (1-4).",

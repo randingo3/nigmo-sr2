@@ -265,4 +265,6 @@ def mpeg2_compress(
     return Clip(Image.fromarray(np.ascontiguousarray(d[:h, :w])) for d in dec)
 
 
-TEMPORAL_FILTERS = {"micro_shimmer": micro_shimmer, "mpeg2_compress": mpeg2_compress}
+from .composite import composite_ntsc  # noqa: E402  (separate module: the NTSC composite round trip)
+
+TEMPORAL_FILTERS = {"micro_shimmer": micro_shimmer, "mpeg2_compress": mpeg2_compress, "composite_ntsc": composite_ntsc}

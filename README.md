@@ -156,6 +156,18 @@ filter works on video** and is applied to each frame. **Temporal filters** see t
     motion.
   - *interlaced*: field DCT and field motion estimation, as in broadcast and DVD.
 
+- **Composite Video (NTSC)**: an NTSC composite encode/decode, ported from ld-decode-tools
+  (`ld-chroma-encoder` and `ld-chroma-decoder`'s comb filter). Colour is modulated onto a 3.58 MHz
+  subcarrier on top of brightness, then separated again. That separation produces the artefacts:
+  fine luma detail decoded as colour (rainbowing), and colour left in luma (dots). The subcarrier
+  phase flips every frame, so the dots crawl. *Decoder* picks the TV:
+  - `1d` notch filter: rainbows on all fine detail;
+  - `2d` line comb: clean vertical detail, but rainbows on diagonals and hanging dots on horizontal
+    colour edges;
+  - `3d` frame comb: clean while the picture is still, artefacts only on motion.
+
+  Training preset: `ntsc_composite_tv`.
+
 **Video Script Lab**: double-click `Video Script Lab.pyw` (or run `python scripts/video_lab.py`).
 It needs Pillow, numpy and PyAV (`pip install av`), not torch. It works like Image Script Lab, with
 Add Filter (including a Temporal group), Controls and Script tabs, and live preview. It also lets you:

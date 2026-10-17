@@ -18,6 +18,7 @@ from ...sisr.degradation.api import seed_context
 from ...sisr.degradation.pipeline import DEFAULT_SCALE_FACTOR, STEP_HANDLERS as IMAGE_STEP_HANDLERS
 from ...sisr.degradation.pipeline import _sample_step, _should_apply, apply_step as apply_image_step
 from .clip import Clip, as_clip
+from .composite import composite_ntsc
 from .temporal import micro_shimmer, mpeg2_compress
 
 
@@ -44,10 +45,20 @@ def _mpeg2(clip, s, log):
     return mpeg2_compress(clip, **kw)
 
 
+def _composite(clip, s, log):
+    kw = {k: s[k] for k in ("decoder", "raster", "chroma_bandwidth", "comb_threshold", "chroma_gain",
+                            "chroma_phase") if k in s}
+    # The starting subcarrier phase is random per clip unless the preset fixes it.
+    kw["frame_phase"] = int(s["frame_phase"]) if "frame_phase" in s else random.randrange(2)
+    _op(log, "composite(" + ",".join(f"{k}={v:.3g}" if isinstance(v, float) else f"{k}={v}" for k, v in kw.items()) + ")")
+    return composite_ntsc(clip, **kw)
+
+
 #: op -> (clip, sampled_step, log) -> Clip
 TEMPORAL_STEP_HANDLERS: Dict[str, Callable] = {
     "micro_shimmer": _micro_shimmer,
     "mpeg2": _mpeg2,
+    "composite": _composite,
 }
 
 
