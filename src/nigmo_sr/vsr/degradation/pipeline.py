@@ -19,6 +19,7 @@ from ...sisr.degradation.pipeline import DEFAULT_SCALE_FACTOR, STEP_HANDLERS as 
 from ...sisr.degradation.pipeline import _sample_step, _should_apply, apply_step as apply_image_step
 from .clip import Clip, as_clip
 from .composite import composite_ntsc
+from .grain import add_grain, degrain
 from .temporal import micro_shimmer, mpeg2_compress
 
 
@@ -54,11 +55,38 @@ def _composite(clip, s, log):
     return composite_ntsc(clip, **kw)
 
 
+def _kwargs(s, names):
+    return {k: s[k] for k in names if k in s}
+
+
+def _fmt(name, kw):
+    return name + "(" + ",".join(f"{k}={v:.3g}" if isinstance(v, float) else f"{k}={v}" for k, v in kw.items()) + ")"
+
+
+def _grain(clip, s, log):
+    kw = _kwargs(s, ("noise_type", "strength", "size", "response", "chroma", "stuck"))
+    _op(log, _fmt("grain", kw))
+    seed = int(s["seed"]) if "seed" in s else random.randrange(2 ** 31)
+    return add_grain(clip, seed=seed, **kw)
+
+
+def _degrain(clip, s, log):
+    kw = _kwargs(s, ("temporal_radius", "temporal_threshold", "motion_comp", "spatial_threshold",
+                     "spatial_radius", "grain_retention", "sharpen"))
+    for k in ("temporal_radius", "spatial_radius"):
+        if k in kw:
+            kw[k] = int(round(kw[k]))
+    _op(log, _fmt("degrain", kw))
+    return degrain(clip, **kw)
+
+
 #: op -> (clip, sampled_step, log) -> Clip
 TEMPORAL_STEP_HANDLERS: Dict[str, Callable] = {
     "micro_shimmer": _micro_shimmer,
     "mpeg2": _mpeg2,
     "composite": _composite,
+    "grain": _grain,
+    "degrain": _degrain,
 }
 
 

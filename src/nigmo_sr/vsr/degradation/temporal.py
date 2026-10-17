@@ -266,5 +266,7 @@ def mpeg2_compress(
 
 
 from .composite import composite_ntsc  # noqa: E402  (separate module: the NTSC composite round trip)
+from .grain import add_grain, degrain  # noqa: E402
 
-TEMPORAL_FILTERS = {"micro_shimmer": micro_shimmer, "mpeg2_compress": mpeg2_compress, "composite_ntsc": composite_ntsc}
+TEMPORAL_FILTERS = {"micro_shimmer": micro_shimmer, "mpeg2_compress": mpeg2_compress, "composite_ntsc": composite_ntsc,
+                    "add_grain": add_grain, "degrain": degrain}

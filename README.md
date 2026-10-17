@@ -168,6 +168,28 @@ filter works on video** and is applied to each frame. **Temporal filters** see t
 
   Training preset: `ntsc_composite_tv`.
 
+- **Add Grain / Noise**: one noise type per filter; stack several to mix them. The types are:
+  - `gaussian` sensor noise;
+  - clumpy `film` grain;
+  - `blotchy` low-frequency mottling;
+  - analogue `snow`;
+  - `row` / `column` banding and fixed-pattern noise;
+  - `impulse` (salt & pepper, dead pixels).
+
+  *Tone response* sets where the noise is strongest: flat, shadows, film-like midtones, highlights,
+  `shot` (photon noise) or `multiplicative` (speckle). *Colour* goes from mono grain to full RGB
+  noise. *Stuck* freezes part of the pattern across frames.
+- **Degrain (spatio-temporal)**: a deliberately imperfect degrainer for footage that was cleaned
+  badly. It has:
+  - temporal averaging over up to ±3 frames, where a high threshold produces ghost trails;
+  - optional 16 px block-matching motion compensation: wrong vectors, or motion beyond ±8 px per
+    frame, leave blocky smears;
+  - edge-preserving spatial smoothing: a high threshold looks waxy, and a small radius leaves
+    blotches;
+  - grain retention, and sharpening afterwards.
+
+  Training preset: `grain_imperfect_degrain`.
+
 **Video Script Lab**: double-click `Video Script Lab.pyw` (or run `python scripts/video_lab.py`).
 It needs Pillow, numpy and PyAV (`pip install av`), not torch. It works like Image Script Lab, with
 Add Filter (including a Temporal group), Controls and Script tabs, and live preview. It also lets you:

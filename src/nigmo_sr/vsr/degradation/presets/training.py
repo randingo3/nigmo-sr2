@@ -6,6 +6,8 @@ values, and a ``probability``. Values are sampled ONCE per clip, so per-frame
 ops (all image ops) are identical on every frame; temporal ops
 (``micro_shimmer``, ``mpeg2``) work across the frames of the clip.
 
+``grain`` / ``degrain``: noise of many kinds, then imperfect degraining.
+
 ``composite``: NTSC composite round trip (dot crawl, rainbowing); ``decoder`` 1d/2d/3d.
 
 ``mpeg2``: with ``bitrate_bpp`` > 0 the bitrate is capped and ``qscale`` is
@@ -42,6 +44,20 @@ PRESETS = {
             {"op": "composite", "decoder": ["1d", "2d", "2d", "3d"], "raster": ["source"], "chroma_bandwidth": ["wide", "narrow"],
              "comb_threshold": (20.0, 70.0), "chroma_gain": (0.85, 1.25), "chroma_phase": (-8.0, 8.0), "probability": 1.0},
             {"op": "mpeg2", "bitrate_bpp": (0.3, 0.6), "gop": (12, 15), "bframes": [2], "motion_est": ["epzs"], "probability": 0.6},
+        ],
+    },
+    "grain_imperfect_degrain": {
+        "description": "Grainy source cleaned by an imperfect degrainer: waxy texture, blotchy leftovers, ghost trails or blocky MC smears, sometimes resharpened; then MPEG-2.",
+        "steps": [
+            {"op": "resize", "scale_factor": [2], "resample": ["bicubic", "lanczos"], "probability": 1.0},
+            {"op": "grain", "noise_type": ["film", "film", "gaussian"], "strength": (5.0, 18.0), "size": (0.7, 1.8),
+             "response": ["midtones", "flat", "shot"], "chroma": (0.0, 0.5), "stuck": (0.0, 0.2), "probability": 1.0},
+            {"op": "grain", "noise_type": ["blotchy"], "strength": (1.5, 5.0), "size": (1.0, 3.0), "response": ["flat"],
+             "chroma": (0.3, 1.0), "stuck": (0.0, 0.5), "probability": 0.35},
+            {"op": "degrain", "temporal_radius": [1, 1, 2], "temporal_threshold": (6.0, 40.0), "motion_comp": ["none", "block"],
+             "spatial_threshold": (2.0, 14.0), "spatial_radius": [1, 2, 3], "grain_retention": (0.0, 0.35),
+             "sharpen": (0.0, 0.8), "probability": 1.0},
+            {"op": "mpeg2", "bitrate_bpp": (0.25, 0.6), "gop": (12, 15), "bframes": [2], "motion_est": ["epzs"], "probability": 0.5},
         ],
     },
     "dvd_interlaced_mild": {

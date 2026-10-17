@@ -8,6 +8,7 @@ chain can be exported to ``presets/training.py``.
 from typing import Dict, List, Tuple
 
 from ...sisr.degradation.filter_specs import FILTER_SPECS, C, F, FilterSpec, I, attach_help
+from .grain import NOISE_TYPES, RESPONSES
 from .param_help import TEMPORAL_PARAM_HELP
 
 TEMPORAL_SPECS: List[FilterSpec] = [
@@ -42,6 +43,25 @@ TEMPORAL_SPECS: List[FilterSpec] = [
                 C("frame_phase", 0, (0, 1), label="frame phase")),
                doc="NTSC composite encode/decode (after ld-decode-tools): dot crawl, rainbowing and "
                    "hanging dots from separating chroma and luma again."),
+    FilterSpec("grain", "Add Grain / Noise", "Noise / Grain", "call", "add_grain",
+               (C("noise_type", "film", NOISE_TYPES, label="noise type"),
+                F("strength", 8.0, 0, 60, 0.5, label="strength"),
+                F("size", 1.0, 0.25, 8, 0.05, label="grain size (px)"),
+                C("response", "midtones", RESPONSES, label="tone response"),
+                F("chroma", 0.3, 0, 1, 0.01, label="colour"),
+                F("stuck", 0.0, 0, 1, 0.01, label="stuck (frozen)"),
+                I("seed", 0, 0, 9999, label="seed")),
+               doc="Many kinds of grain and noise; stack several to mix them."),
+    FilterSpec("degrain", "Degrain (spatio-temporal)", "Noise / Grain", "call", "degrain",
+               (I("temporal_radius", 1, 0, 3, label="temporal radius (frames)"),
+                F("temporal_threshold", 12.0, 0, 255, 0.5, label="temporal threshold"),
+                C("motion_comp", "none", ("none", "block"), label="motion compensation"),
+                F("spatial_threshold", 6.0, 0, 40, 0.5, label="spatial threshold"),
+                I("spatial_radius", 2, 0, 8, label="spatial radius (px)"),
+                F("grain_retention", 0.0, 0, 1, 0.01, label="grain retention"),
+                F("sharpen", 0.0, 0, 3, 0.05, label="sharpen after")),
+               doc="Imperfect degraining: ghost trails, waxy smoothing, blotchy leftovers, blocky "
+                   "motion-compensation smears, sharpened residue."),
 ]
 
 TEMPORAL_SPECS = attach_help(TEMPORAL_SPECS, TEMPORAL_PARAM_HELP)
@@ -77,6 +97,8 @@ EXPORT_OPS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "micro_shimmer": ("micro_shimmer", {}),
     "mpeg2": ("mpeg2", {}),
     "composite_ntsc": ("composite", {}),
+    "grain": ("grain", {}),
+    "degrain": ("degrain", {}),
 }
 #: Never exported as fixed values: training draws a fresh one per clip.
 NOT_EXPORTED = {"seed"}
