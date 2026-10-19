@@ -34,9 +34,12 @@ src/nigmo_sr/
   sisr/             archs/ (edsr, blindsr_unet/), data/, degradation/, train/, inference/
   vsr/              archs/ (vsrnet/, propvsr/, basicvsrpp/), data/, train/, distill/, inference/
   apps/degrade_lab/ Image Script Lab (Tk GUI for designing degradation presets)
+  apps/video_lab/   Video Script Lab
+  apps/train_launcher/ Training Launcher (Tk GUI that builds training command lines)
 tests/              regression suite (pytest, CPU, ~15 s)
 Image Script Lab.pyw  double-click launcher: image degradation preset builder
 Video Script Lab.pyw  double-click launcher: video degradation preset builder
+Training Launcher.pyw double-click launcher: training command builder (local / Colab)
 docs/               restructure plan
 ```
 
@@ -76,6 +79,20 @@ python scripts/train_vsr.py basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml -
 ```
 
 Run `python scripts/train_sisr.py <mode> -h` (or `train_vsr.py`) for every flag.
+
+**Training Launcher**: double-click `Training Launcher.pyw` (or run `python scripts/train_launcher.py`).
+It only needs tkinter and PyYAML, not torch. How it works:
+- Pick a trainer, and optionally one of its configs.
+- Every flag of that trainer appears as a form field, grouped, with hover help and a flag search.
+  The form is built from the trainer's own argparse parser, so new flags show up automatically.
+- The command updates as you edit. It holds only the flags that differ from the defaults (or
+  from the config), and it is checked by the trainer's own parser and validation, so mistakes
+  show before you run anything.
+- Pick **Local** (PowerShell, cmd or bash, with an optional Python path) or **Colab** (a `%%bash`
+  cell or `!python` one-liner, with `--host colab` set). Then **Copy** it, **Run in new terminal**,
+  or **Save…** it as a script.
+- **Save as config…** writes the current flags as a YAML file for `--config`.
+- Your last settings for each trainer are remembered (in `~/.nigmo_sr/train_launcher.json`).
 `--resume` restores an exact training state. `--pretrained` takes generator
 weights in any format. For VSR it also accepts a SISR EDSR checkpoint, which is
 mapped into the VSR trunk, or a deeper PropVSR checkpoint with `--distill`.

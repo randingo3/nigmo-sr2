@@ -29,6 +29,7 @@ nigmo-infer-vsr = "nigmo_sr.vsr.inference.cli:main"
 nigmo-distill-vsr = "nigmo_sr.vsr.distill.cli:main"
 nigmo-degrade-lab = "nigmo_sr.apps.degrade_lab.__main__:main"
 nigmo-video-lab = "nigmo_sr.apps.video_lab.__main__:main"
+nigmo-train-launcher = "nigmo_sr.apps.train_launcher.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

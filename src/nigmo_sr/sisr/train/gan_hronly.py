@@ -19,36 +19,9 @@ from ...metrics import psnr
 from ..archs import make_generator
 from ..data import HROnlySISRDataset
 from ..degradation import training_presets_path
-from . import args as A
+from .parsers import build_gan_hronly_parser as build_parser
 from .gan_step import gan_step, load_gan_state, make_gan_optim, save_gan_state
 from .validate import format_val, validate
-
-
-def build_parser():
-    ap = A.base_parser(__doc__)
-    A.add_experiment_args(ap, steps=40000, batch_size=16, hr_crop=256, scale=2)
-    A.add_arch_args(ap, arch="blindsr_unet")
-    A.add_gan_args(ap)
-    A.add_loss_args(ap)
-    g = ap.add_argument_group("LR synthesis")
-    g.add_argument("--lr_degrade_prob", type=float, default=1.0,
-                   help="probability to apply random LR degradation (else clean bicubic downsample)")
-    g.add_argument("--color_jitter_prob", type=float, default=0.3)
-    g.add_argument("--degrade_pad_hr", type=int, default=0,
-                   help="reflect-pad HR crop by this many pixels on each side before degradation, then crop "
-                        "back after (reduces edge artifacts). Recommended: 8-16 for 256 crops.")
-    g.add_argument("--save_lr_augs", action="store_true", help="save some augmented LR tiles to disk for debugging")
-    g.add_argument("--lr_aug_save_every_ckpts", type=int, default=1,
-                   help="save LR-aug samples every N checkpoints (validation+save events)")
-    g.add_argument("--lr_aug_max_save", type=int, default=8, help="max tiles to save from a batch")
-    g.add_argument("--lr_aug_nrow", type=int, default=4, help="grid nrow for saved LR tiles")
-    A.add_ckpt_args(ap)
-    A.add_val_args(ap, val_every=1000, val_max_save=16)
-    ap.add_argument("--val_degrade_prob", type=float, default=1.0,
-                    help="if >0, run an additional validation on degraded LR synthesized from valHR")
-    ap.add_argument("--val_degrade_seed", type=int, default=1234,
-                    help="seed for deterministic degraded validation (seed + index)")
-    return ap
 
 
 def main(argv=None):

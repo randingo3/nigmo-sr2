@@ -17,21 +17,8 @@ from ...common.runtime import grad_scaler, train_autocast
 from ...losses import CompositeLoss
 from ..archs import make_generator
 from ..data import PairedSISRDataset
-from . import args as A
+from .parsers import build_supervised_parser as build_parser
 from .validate import format_val, validate
-
-
-def build_parser():
-    ap = A.base_parser(__doc__)
-    A.add_experiment_args(ap, steps=20000, batch_size=16, hr_crop=128, scale=2)
-    A.add_arch_args(ap, arch="edsr")
-    A.add_loss_args(ap, l_pix=0.7, l_grad=0.15, l_freq=0.10, l_perc=0.05, freq_cutoff=0.20)
-    g = ap.add_argument_group("optimizer")
-    g.add_argument("--lr", type=float, default=2e-4)
-    g.add_argument("--wd", type=float, default=1e-4)
-    A.add_ckpt_args(ap)
-    A.add_val_args(ap, val_every=1000, val_max_save=4)
-    return ap
 
 
 def main(argv=None):

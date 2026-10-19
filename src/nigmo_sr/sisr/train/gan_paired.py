@@ -13,20 +13,9 @@ from ...discriminators import PatchDiscriminator
 from ...losses import CompositeLoss
 from ..archs import make_generator
 from ..data import PairedSISRDataset
-from . import args as A
+from .parsers import build_gan_paired_parser as build_parser
 from .gan_step import gan_step, load_gan_state, make_gan_optim, save_gan_state
 from .validate import format_val, validate
-
-
-def build_parser():
-    ap = A.base_parser(__doc__)
-    A.add_experiment_args(ap, steps=40000, batch_size=16, hr_crop=256, scale=None, scale_choices=None)
-    A.add_arch_args(ap, arch="edsr")
-    A.add_gan_args(ap)
-    A.add_loss_args(ap)
-    A.add_ckpt_args(ap)
-    A.add_val_args(ap, val_every=1000, val_max_save=4)
-    return ap
 
 
 def main(argv=None):

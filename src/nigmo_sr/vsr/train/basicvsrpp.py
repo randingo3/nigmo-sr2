@@ -2,7 +2,6 @@
 
     nigmo-train-vsr basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml --exp_name X --dataset Y
 """
-import argparse
 import os
 import time
 
@@ -10,13 +9,14 @@ import torch
 from torch.utils.data import DataLoader
 
 from ...common.checkpoint import extract_generator_state, save_ckpt, save_generator
-from ...common.config import add_config_arg, parse_with_config
+from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
-from ...common.paths import add_data_location_args, dataset_dirs
+from ...common.paths import dataset_dirs
 from ...common.runtime import grad_scaler
 from ...losses import charbonnier
 from ..archs.basicvsrpp import BasicVSRPP, load_pretrained_flexible
 from ..data import BasicVSRPPClipDataset, BasicVSRPPValDataset
+from .args import build_basicvsrpp_parser as build_parser
 from .validate import validate_clips
 
 
@@ -37,74 +37,6 @@ def load_pretrained_model(model, path: str, device):
     if inc.unexpected_keys:
         print(f"[pretrained] first unexpected: {inc.unexpected_keys[:12]}")
     model.to(device)
-
-
-def build_parser():
-    ap = argparse.ArgumentParser(description=__doc__)
-    add_config_arg(ap)
-
-    # repo/data conventions
-    add_data_location_args(ap)
-    ap.add_argument("--exp_name", "--expname", dest="exp_name", type=str, default="basicvsrpp_exp")
-    ap.add_argument("--out_root", type=str, default="checkpoints")
-
-    # architecture: official c64n7-ish defaults
-    ap.add_argument("--scale", type=int, default=2, choices=[1, 2, 4])
-    ap.add_argument("--mid_channels", type=int, default=64)
-    ap.add_argument("--num_blocks", type=int, default=7, help="Residual blocks in EACH of the four propagation branches")
-    ap.add_argument("--feat_blocks", type=int, default=5)
-    ap.add_argument("--reconstruction_blocks", type=int, default=5)
-    ap.add_argument("--deform_groups", type=int, default=16)
-    ap.add_argument("--max_residue_magnitude", type=float, default=10.0)
-    ap.add_argument(
-        "--propagation_mode",
-        choices=["native", "output_quarter"],
-        default="native",
-        help=("native: temporal grid at LR/input resolution; output_quarter: "
-              "temporal grid at one-quarter final output resolution"),
-    )
-
-    # clips / augmentation
-    ap.add_argument("--T", type=int, default=30, help="Training clip length; official REDS BasicVSR++ uses 30")
-    ap.add_argument("--interval", type=int, default=1)
-    ap.add_argument("--hr_crop", type=int, default=256)
-    ap.add_argument("--batch", type=int, default=1)
-    ap.add_argument("--num_workers", type=int, default=6)
-    ap.add_argument("--no_hflip", action="store_true")
-    ap.add_argument("--no_vflip", action="store_true")
-    ap.add_argument("--no_transpose", action="store_true")
-    ap.add_argument("--no_temporal_reverse", action="store_true")
-
-    # training recipe
-    ap.add_argument("--steps", type=int, default=600000)
-    ap.add_argument("--lr", type=float, default=1e-4)
-    ap.add_argument("--spynet_lr_mult", type=float, default=0.25)
-    ap.add_argument("--fix_spynet", type=int, default=5000)
-    ap.add_argument("--wd", type=float, default=0.0)
-    ap.add_argument("--charb_eps", type=float, default=1e-6)
-    ap.add_argument("--amp", action="store_true")
-    ap.add_argument("--grad_clip", type=float, default=0.0, help="0 disables clipping")
-    ap.add_argument("--eta_min", type=float, default=1e-7)
-
-    # pretrained/resume
-    ap.add_argument(
-        "--spynet_weights",
-        type=str,
-        default="auto",
-        help="'auto' downloads official BasicVSR SPyNet; 'none' trains it from scratch; or give local path",
-    )
-    ap.add_argument("--pretrained", type=str, default=None, help="Repo-native BasicVSR++ generator/checkpoint")
-    ap.add_argument("--resume", type=str, default=None)
-
-    # logging / validation
-    ap.add_argument("--print_every", type=int, default=100)
-    ap.add_argument("--val_every", type=int, default=500)
-    ap.add_argument("--val_save_every", type=int, default=500)
-    ap.add_argument("--val_crop", type=int, default=256)
-    ap.add_argument("--val_seq_len", type=int, default=None)
-    ap.add_argument("--val_max_save", type=int, default=30)
-
-    return ap
 
 
 def main(argv=None):
