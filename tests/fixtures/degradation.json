@@ -237,8 +237,16 @@
    "warnings": []
   },
   "Dbox1": {
-   "entry": "    'Dbox1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'lighten_bloom', 'blur_radius': (1.0, 1.0), 'strength': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (330, 330), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'chromatic_aberration', 'channel': ['g'], 'axis': ['x'], 'strength': (-1.3, -1.3), 'compensation_ratio': (0.3333333333333333, 0.3333333333333333), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (55, 55), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (3.25, 3.25), 'axis': ['v'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (2.0, 2.0), 'saturation_boost': (1.5, 1.5), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'Dbox1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.0, 1.0), 'strength': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (330, 330), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'ghost_layer', 'x_shift': (3.5, 3.5), 'y_shift': (0, 0), 'opacity': (0.25, 0.25), 'blend_mode': ['lighten'], 'probability': 1.0},\n            {'op': 'chromatic_aberration', 'channel': ['g'], 'axis': ['x'], 'strength': (-1.3, -1.3), 'compensation_ratio': (0.3333333333333333, 0.3333333333333333), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (55, 55), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (3.25, 3.25), 'axis': ['v'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (2.0, 2.0), 'saturation_boost': (1.5, 1.5), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
+    },
     {
      "blur_radius": [
       1.0,
@@ -271,6 +279,25 @@
       0.5
      ],
      "threshold": [
+      0,
+      0
+     ]
+    },
+    {
+     "blend_mode": [
+      "lighten"
+     ],
+     "op": "ghost_layer",
+     "opacity": [
+      0.25,
+      0.25
+     ],
+     "probability": 1.0,
+     "x_shift": [
+      3.5,
+      3.5
+     ],
+     "y_shift": [
       0,
       0
      ]
@@ -365,10 +392,7 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 6: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 6: resize was not exported."
-   ]
+   "warnings": []
   },
   "Degrade Stack": {
    "entry": "    'Degrade Stack': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'echo', 'echo_radius': (5, 5), 'echo_opacity': (1.15, 1.15), 'darken_opacity': (0.25, 0.25), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.8, 1.8), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'emboss', 'direction': ['right'], 'strength': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (1.25, 1.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (72, 72), 'probability': 1.0},\n        ],\n    },\n",
@@ -583,6 +607,31 @@
     "Line 1: Only ImageFilter.GaussianBlur(...) and UnsharpMask(...) can be exported.",
     "Line 1: filter was not exported."
    ]
+  },
+  "Ghost Layer": {
+   "entry": "    'Ghost Layer': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'ghost_layer', 'x_shift': (6, 6), 'y_shift': (0, 0), 'opacity': (0.35, 0.35), 'blend_mode': ['normal'], 'probability': 1.0},\n        ],\n    },\n",
+   "steps": [
+    {
+     "blend_mode": [
+      "normal"
+     ],
+     "op": "ghost_layer",
+     "opacity": [
+      0.35,
+      0.35
+     ],
+     "probability": 1.0,
+     "x_shift": [
+      6,
+      6
+     ],
+     "y_shift": [
+      0,
+      0
+     ]
+    }
+   ],
+   "warnings": []
   },
   "Grayscale": {
    "entry": "    'Grayscale': {\n        'description': 'desc',\n        'steps': [\n        ],\n    },\n",
@@ -849,8 +898,148 @@
     "Line 30: resize was not exported."
    ]
   },
+  "dvd1": {
+   "entry": "    'dvd1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.0, 1.0), 'strength': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'ghost_layer', 'x_shift': (0, 0), 'y_shift': (-2.4, -2.4), 'opacity': (0.35, 0.35), 'blend_mode': ['normal'], 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (330, 330), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (55, 55), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (3.25, 3.25), 'axis': ['v'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (2.0, 2.0), 'saturation_boost': (1.5, 1.5), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5, 0.5), 'probability': 1.0},\n        ],\n    },\n",
+   "steps": [
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
+    },
+    {
+     "blur_radius": [
+      1.0,
+      1.0
+     ],
+     "op": "lighten_bloom",
+     "probability": 1.0,
+     "strength": [
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "op": "gaussian_blur",
+     "probability": 1.0,
+     "radius": [
+      0.5,
+      0.5
+     ]
+    },
+    {
+     "blend_mode": [
+      "normal"
+     ],
+     "op": "ghost_layer",
+     "opacity": [
+      0.35,
+      0.35
+     ],
+     "probability": 1.0,
+     "x_shift": [
+      0,
+      0
+     ],
+     "y_shift": [
+      -2.4,
+      -2.4
+     ]
+    },
+    {
+     "op": "unsharp_mask",
+     "percent": [
+      330,
+      330
+     ],
+     "probability": 1.0,
+     "radius": [
+      0.5,
+      0.5
+     ],
+     "threshold": [
+      0,
+      0
+     ]
+    },
+    {
+     "op": "jpeg",
+     "probability": 1.0,
+     "quality": [
+      55,
+      55
+     ]
+    },
+    {
+     "axis": [
+      "v"
+     ],
+     "blur_radius": [
+      3.25,
+      3.25
+     ],
+     "op": "chroma",
+     "probability": 1.0,
+     "shift": [
+      2,
+      2
+     ]
+    },
+    {
+     "edge_radius": [
+      2.0,
+      2.0
+     ],
+     "edge_threshold": [
+      30,
+      30
+     ],
+     "op": "chroma_overshoot",
+     "probability": 1.0,
+     "saturation_boost": [
+      1.5,
+      1.5
+     ]
+    },
+    {
+     "op": "gaussian_blur",
+     "probability": 1.0,
+     "radius": [
+      0.5,
+      0.5
+     ]
+    },
+    {
+     "op": "unsharp_mask",
+     "percent": [
+      130,
+      130
+     ],
+     "probability": 1.0,
+     "radius": [
+      0.5,
+      0.5
+     ],
+     "threshold": [
+      0,
+      0
+     ]
+    },
+    {
+     "op": "gaussian_blur",
+     "probability": 1.0,
+     "radius": [
+      0.5,
+      0.5
+     ]
+    }
+   ],
+   "warnings": []
+  },
   "extreme1": {
-   "entry": "    'extreme1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (80, 80), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (3.0, 3.0), 'saturation_boost': (2.8, 2.8), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (1.0, 1.0), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (35, 35), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'extreme1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (80, 80), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (3.0, 3.0), 'saturation_boost': (2.8, 2.8), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (1.0, 1.0), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (35, 35), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
     {
      "edge_radius": [
@@ -947,6 +1136,14 @@
      ],
      "op": "echo",
      "probability": 1.0
+    },
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
     },
     {
      "op": "gaussian_blur",
@@ -996,13 +1193,10 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 30: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 30: resize was not exported."
-   ]
+   "warnings": []
   },
   "extreme1 ft endblur": {
-   "entry": "    'extreme1 ft endblur': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (80, 80), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (3.0, 3.0), 'saturation_boost': (2.8, 2.8), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (1.0, 1.0), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (35, 35), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.7, 0.7), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'extreme1 ft endblur': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (80, 80), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (3.0, 3.0), 'saturation_boost': (2.8, 2.8), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (1.0, 1.0), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (35, 35), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (130, 130), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.7, 0.7), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
     {
      "edge_radius": [
@@ -1099,6 +1293,14 @@
      ],
      "op": "echo",
      "probability": 1.0
+    },
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
     },
     {
      "op": "gaussian_blur",
@@ -1156,14 +1358,19 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 30: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 30: resize was not exported."
-   ]
+   "warnings": []
   },
   "predicted-dbox1": {
-   "entry": "    'predicted-dbox1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'lighten_bloom', 'blur_radius': (1.0, 1.0), 'strength': (0.41263657808303833, 0.41263657808303833), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.43776397109031684, 0.43776397109031684), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.48721446394920354, 0.48721446394920354), 'percent': (329, 329), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'chromatic_aberration', 'channel': ['g'], 'axis': ['x'], 'strength': (-0.03793298006057744, -0.03793298006057744), 'compensation_ratio': (0.3333333333333333, 0.3333333333333333), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (63, 63), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (2.5609327852725983, 2.5609327852725983), 'axis': ['v'], 'shift': (1, 1), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (1.997246265411377, 1.997246265411377), 'saturation_boost': (1.520974338054657, 1.520974338054657), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5155413866043091, 0.5155413866043091), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (163, 163), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.6408341526985168, 0.6408341526985168), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'predicted-dbox1': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.0, 1.0), 'strength': (0.41263657808303833, 0.41263657808303833), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.43776397109031684, 0.43776397109031684), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.48721446394920354, 0.48721446394920354), 'percent': (329, 329), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'chromatic_aberration', 'channel': ['g'], 'axis': ['x'], 'strength': (-0.03793298006057744, -0.03793298006057744), 'compensation_ratio': (0.3333333333333333, 0.3333333333333333), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (63, 63), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (2.5609327852725983, 2.5609327852725983), 'axis': ['v'], 'shift': (1, 1), 'probability': 1.0},\n            {'op': 'chroma_overshoot', 'edge_threshold': (30, 30), 'edge_radius': (1.997246265411377, 1.997246265411377), 'saturation_boost': (1.520974338054657, 1.520974338054657), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.5155413866043091, 0.5155413866043091), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (0.5, 0.5), 'percent': (163, 163), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (0.6408341526985168, 0.6408341526985168), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
+    },
     {
      "blur_radius": [
       1.0,
@@ -1290,13 +1497,10 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 6: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 6: resize was not exported."
-   ]
+   "warnings": []
   },
   "test4": {
-   "entry": "    'test4': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (580, 580), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (0.45, 0.45), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (75, 75), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'test4': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (580, 580), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (0.45, 0.45), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (75, 75), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
     {
      "edge_radius": [
@@ -1377,6 +1581,14 @@
      ],
      "op": "echo",
      "probability": 1.0
+    },
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
     },
     {
      "op": "gaussian_blur",
@@ -1410,13 +1622,10 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 25: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 25: resize was not exported."
-   ]
+   "warnings": []
   },
   "test5": {
-   "entry": "    'test5': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (580, 580), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (0.45, 0.45), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (25, 25), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (150, 150), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n        ],\n    },\n",
+   "entry": "    'test5': {\n        'description': 'desc',\n        'steps': [\n            {'op': 'chroma_overshoot', 'edge_threshold': (50, 50), 'edge_radius': (5.0, 5.0), 'saturation_boost': (6.8, 6.8), 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (2, 2), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (580, 580), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (1.6, 1.6), 'strength': (-12.0, -12.0), 'probability': 1.0},\n            {'op': 'lighten_bloom', 'blur_radius': (2.6, 2.6), 'strength': (1.0, 1.0), 'probability': 1.0},\n            {'op': 'echo', 'echo_radius': (15, 15), 'echo_opacity': (0.45, 0.45), 'darken_opacity': (0.0, 0.0), 'probability': 1.0},\n            {'op': 'resize', 'scale_factor': 2, 'resample': ['bilinear'], 'probability': 1.0},\n            {'op': 'gaussian_blur', 'radius': (1, 1), 'probability': 1.0},\n            {'op': 'jpeg', 'quality': (25, 25), 'probability': 1.0},\n            {'op': 'unsharp_mask', 'radius': (2, 2), 'percent': (150, 150), 'threshold': (0, 0), 'probability': 1.0},\n            {'op': 'chroma', 'blur_radius': (5.25, 5.25), 'axis': ['h'], 'shift': (2, 2), 'probability': 1.0},\n        ],\n    },\n",
    "steps": [
     {
      "edge_radius": [
@@ -1497,6 +1706,14 @@
      ],
      "op": "echo",
      "probability": 1.0
+    },
+    {
+     "op": "resize",
+     "probability": 1.0,
+     "resample": [
+      "bilinear"
+     ],
+     "scale_factor": 2
     },
     {
      "op": "gaussian_blur",
@@ -1546,13 +1763,11 @@
      ]
     }
    ],
-   "warnings": [
-    "Line 26: Cannot infer a scale factor from resize(). Use resize_for_degrade(img, scale_factor=2, resample='lanczos') instead.",
-    "Line 26: resize was not exported."
-   ]
+   "warnings": []
   }
  },
- "preset:Dbox1": "337c61e1d712ae4dad5ac1044cfee26b:48x48",
+ "preset:Dbox1": "3dae9c3365c285bc614784155ac602bf:48x48",
+ "preset:dvd1": "446f5f4f608ed1efe01a9075afffdf1d:48x48",
  "preset:extreme1": "96553878d14c8d016102589050dcbb63:48x48",
  "preset:extreme1 ft endblur": "8f0f4e2fa61c77011b11b6fd13c54088:48x48",
  "preset:test5+chroabb": "3a93ece1a52444a27abdad33b416b9d7:48x48",

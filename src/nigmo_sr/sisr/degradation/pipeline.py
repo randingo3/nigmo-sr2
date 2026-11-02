@@ -21,6 +21,7 @@ from .filters import (
     degrade_chroma,
     directional_emboss,
     directional_halo,
+    ghost_layer,
     horizontal_smear,
     jpeg_roundtrip,
     maybe_vertical_smear,
@@ -158,6 +159,13 @@ def _horizontal_smear(img, s, log, ctx):
     return horizontal_smear(img, s.get("radius", 1))
 
 
+def _ghost_layer(img, s, log, ctx):
+    _op(log, f"ghost_layer({s.get('x_shift', 4)},{s.get('y_shift', 0)},"
+             f"{s.get('opacity', 0.35)},{s.get('blend_mode', 'normal')})")
+    return ghost_layer(img, x_shift=s.get("x_shift", 4), y_shift=s.get("y_shift", 0),
+                       opacity=s.get("opacity", 0.35), blend_mode=s.get("blend_mode", "normal"))
+
+
 def _box_blur(img, s, log, ctx):
     _op(log, f"box_blur({s['radius']})")
     return img.filter(ImageFilter.BoxBlur(float(s["radius"])))
@@ -188,6 +196,7 @@ STEP_HANDLERS: Dict[str, Callable] = {
     "chromatic_aberration": _chromatic_aberration,
     "vertical_smear": _vertical_smear,
     "horizontal_smear": _horizontal_smear,
+    "ghost_layer": _ghost_layer,
     "jpeg": _jpeg,
     "box_blur": _box_blur,
     "median": _median,

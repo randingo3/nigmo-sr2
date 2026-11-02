@@ -106,6 +106,10 @@ FILTER_SPECS: List[FilterSpec] = [
                (C("direction", "left", ("left", "right")), F("blur_radius", 1.8, 0, 10, 0.05),
                 F("shift", 2.0, 0, 10, 0.1), F("strength", 0.5, 0, 2, 0.01), F("clip_value", 24.0, 0, 255, 1),
                 F("darken", 1.0, 0, 3, 0.05), F("brighten", 1.0, 0, 3, 0.05))),
+    FilterSpec("ghost_layer", "Ghost Layer", "Edges / Ringing", "call", "ghost_layer",
+               (F("x_shift", 4, -20, 20, 0.05, label="x shift (px)"), F("y_shift", 0, -20, 20, 0.05, label="y shift (px)"),
+                F("opacity", 0.35, 0, 1, 0.01), C("blend_mode", "normal", ("normal", "darken", "lighten"), label="blend")),
+               doc="Overlays a shifted copy of the image: ghosting / glow like the one to the right on dbox."),
     # ---- compression ---------------------------------------------------------------
     FilterSpec("jpeg", "JPEG Round-trip", "Compression", "call", "jpeg_roundtrip",
                (I("quality", 65, 1, 100),)),

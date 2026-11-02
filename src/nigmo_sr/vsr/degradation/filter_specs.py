@@ -91,6 +91,7 @@ EXPORT_OPS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "lighten_bloom": ("lighten_bloom", {}),
     "emboss": ("emboss", {}),
     "halo": ("directional_halo", {}),
+    "ghost_layer": ("ghost_layer", {}),
     "jpeg": ("jpeg", {}),
     "resize": ("resize", {}),                  # width/height -> size, see export_step
     "resize_for_degrade": ("resize", {}),

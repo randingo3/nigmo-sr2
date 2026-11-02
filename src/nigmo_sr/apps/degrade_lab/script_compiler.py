@@ -145,6 +145,12 @@ _HELPER_EXPORT_SPECS = {
         "defaults": {"channel": "r", "axis": "x", "strength": 1.0, "compensation_ratio": 1.0 / 3.0},
         "categorical": ("channel", "axis"),
     },
+    "ghost_layer": {
+        "op": "ghost_layer",
+        "params": ("x_shift", "y_shift", "opacity", "blend_mode"),
+        "defaults": {"x_shift": 4, "y_shift": 0, "opacity": 0.35, "blend_mode": "normal"},
+        "categorical": ("blend_mode",),
+    },
     "jpeg_roundtrip": {
         "op": "jpeg",
         "params": ("quality",),

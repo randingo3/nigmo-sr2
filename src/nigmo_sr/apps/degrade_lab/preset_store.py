@@ -19,7 +19,7 @@ DEFAULT_SCRIPT = """# `src_img` is the opened Pillow image.
 #   Image, ImageFilter, ImageOps, ImageEnhance, ImageChops, ImageStat, np
 #   apply_echo_effect, apply_lighten_bloom, degrade_chroma, apply_chroma_overshoot,
 #   vertical_smear, horizontal_smear, directional_emboss, directional_halo,
-#   apply_chromatic_aberration, jpeg_roundtrip, resize_for_degrade
+#   apply_chromatic_aberration, ghost_layer, jpeg_roundtrip, resize_for_degrade
 
 out_img = src_img.filter(ImageFilter.DETAIL)
 """
@@ -44,6 +44,7 @@ BUILTIN_PRESETS = {
     "Directional Halo Left": "out_img = directional_halo(src_img, direction='left', blur_radius=1.8, shift=2.0, strength=0.5, clip_value=24.0)\n",
     "Directional Halo Right": "out_img = directional_halo(src_img, direction='right', blur_radius=1.8, shift=2.0, strength=0.5, clip_value=24.0)\n",
     "Chromatic Aberration": "out_img = apply_chromatic_aberration(src_img, channel='b', axis='x', strength=2.0)\n",
+    "Ghost Layer": "out_img = ghost_layer(src_img, x_shift=6, y_shift=0, opacity=0.35, blend_mode='normal')\n",
     "Vertical Smear": "out_img = vertical_smear(src_img, radius=2)\n",
     "Directional Emboss Left": "out_img = directional_emboss(src_img, direction='left', strength=0.6)\n",
     "Directional Emboss Right": "out_img = directional_emboss(src_img, direction='right', strength=0.6)\n",

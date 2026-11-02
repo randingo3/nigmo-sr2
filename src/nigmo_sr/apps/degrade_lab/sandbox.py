@@ -16,6 +16,7 @@ from ...sisr.degradation.filters import (
     degrade_chroma,
     directional_emboss,
     directional_halo,
+    ghost_layer,
     horizontal_smear,
     jpeg_roundtrip,
     resize_for_degrade,
@@ -43,6 +44,7 @@ IMAGE_FILTERS = {
     "directional_emboss": directional_emboss,
     "directional_halo": directional_halo,
     "apply_chromatic_aberration": apply_chromatic_aberration,
+    "ghost_layer": ghost_layer,
     "jpeg_roundtrip": jpeg_roundtrip,
     "resize_for_degrade": resize_for_degrade,
 }

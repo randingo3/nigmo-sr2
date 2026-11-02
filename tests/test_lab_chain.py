@@ -123,7 +123,8 @@ def test_control_edits_produce_working_scripts():
     assert c.visible[-1] is added and len(c.visible) == n + 1
 
     out, _ = run_user_script(img, to_script(c))
-    assert out.size == (720, 540)
+    # extreme1 downscales by 2 with resize_for_degrade (a fixed 720x540 resize before nigmo-sr 7dfb1ba)
+    assert out.size == (round(img.width / 2), round(img.height / 2))
     reparsed = parse_script(to_script(c))
     assert [b.signature() for b in reparsed.visible] == [b.signature() for b in parse_script(to_script(reparsed)).visible]
     assert reparsed.visible[4].params["saturation_boost"] == 2.5  # moved to 3, then shifted by the duplicate

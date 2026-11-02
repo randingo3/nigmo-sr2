@@ -230,6 +230,75 @@ def horizontal_smear(img: Image.Image, radius: float = 2) -> Image.Image:
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), mode="RGB")
 
 
+def ghost_layer(
+    img: Image.Image,
+    x_shift: float = 4,
+    y_shift: float = 0,
+    opacity: float = 0.35,
+    blend_mode: str = "normal",
+) -> Image.Image:
+    """Overlay a shifted duplicate of the current image onto itself.
+
+    Coordinate convention follows image coordinates:
+      * positive ``x_shift`` moves the ghost right; negative moves it left
+      * positive ``y_shift`` moves the ghost down; negative moves it up
+
+    ``opacity`` is clamped to 0..1. Supported blend modes are ``normal``,
+    ``darken`` and ``lighten`` (case-insensitive). Translation is applied with
+    bilinear interpolation, so subpixel shifts such as ``2.25`` or ``-1.5``
+    are supported. Pixels shifted outside the frame are discarded; there is no
+    wraparound.
+    """
+    base_img = img.convert("RGB")
+    base = np.array(base_img, dtype=np.float32) / 255.0
+    h, w, _ = base.shape
+
+    dx = float(x_shift)
+    dy = float(y_shift)
+    alpha = float(np.clip(float(opacity), 0.0, 1.0))
+    mode = str(blend_mode).strip().lower()
+    if mode not in {"normal", "darken", "lighten"}:
+        raise ValueError(
+            f"Unsupported ghost_layer blend_mode: {blend_mode!r}. "
+            "Use 'normal', 'darken', or 'lighten'."
+        )
+
+    if alpha <= 0.0 or abs(dx) >= w or abs(dy) >= h:
+        return Image.fromarray((base * 255.0).round().astype(np.uint8), mode="RGB")
+
+    # Use an affine transform with bilinear resampling so fractional-pixel
+    # translations produce the expected softer subpixel shift.
+    affine = (1.0, 0.0, -dx, 0.0, 1.0, -dy)
+    ghost_img = base_img.transform(
+        base_img.size,
+        Image.Transform.AFFINE,
+        affine,
+        resample=Image.Resampling.BILINEAR,
+        fillcolor=(0, 0, 0),
+    )
+    mask_img = Image.new("L", base_img.size, 255).transform(
+        base_img.size,
+        Image.Transform.AFFINE,
+        affine,
+        resample=Image.Resampling.BILINEAR,
+        fillcolor=0,
+    )
+
+    ghost = np.array(ghost_img, dtype=np.float32) / 255.0
+    mask = (np.array(mask_img, dtype=np.float32) / 255.0)[..., None]
+    effective_alpha = alpha * mask
+
+    if mode == "normal":
+        blended = ghost
+    elif mode == "darken":
+        blended = np.minimum(base, ghost)
+    else:  # lighten
+        blended = np.maximum(base, ghost)
+
+    out = base * (1.0 - effective_alpha) + blended * effective_alpha
+    return Image.fromarray(np.clip(out * 255.0, 0, 255).round().astype(np.uint8), mode="RGB")
+
+
 def jpeg_roundtrip(img: Image.Image, quality: float = 65) -> Image.Image:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=int(round(quality)), subsampling=2)
@@ -407,6 +476,7 @@ __all__ = [
     "directional_emboss",
     "directional_halo",
     "horizontal_smear",
+    "ghost_layer",
     "jpeg_roundtrip",
     "maybe_vertical_smear",
     "resize_for_degrade",
