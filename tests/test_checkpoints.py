@@ -56,8 +56,10 @@ def test_vsr_rebuild_from_state_dict(name):
     with torch.no_grad():
         ref = src(frames)
     overrides = {"T": src.T}
-    if getattr(src, "align", None) is not None:  # VSRNet: runtime flow scaling isn't stored in weights
+    if getattr(src, "align", None) is not None:  # VSRNet: runtime config not stored in weights
         overrides["lr_train_crop"] = src.align.lr_train_crop
+    if hasattr(src, "flow_units"):  # PropVSR: flow_units lives in arch metadata, not weights
+        overrides["flow_units"] = src.flow_units
     for fmt, obj in _formats(src).items():
         model, cfg = impl.vsr_build_from_checkpoint(obj, overrides)
         with torch.no_grad():
@@ -89,6 +91,21 @@ def test_vsr_enable_causal_post_on_old_checkpoint():
     src = build("vsr_propvsr_x2")
     model, cfg = impl.vsr_build_from_checkpoint({"G": src.state_dict()}, {"causal_post": True, "T": 3})
     assert model.post_refine is not None  # zero-init identity refiner
+    assert cfg["flow_units"] == "normalized"  # legacy checkpoint without arch metadata
+
+
+def test_propvsr_flow_units_metadata_and_legacy_fallback():
+    from nigmo_sr.common.checkpoint import generator_payload
+    src = build("vsr_propvsr_x2")
+    assert src.flow_units == "pixels"
+    # New checkpoints carry flow_units="pixels" in arch metadata.
+    model_new, cfg_new = impl.vsr_build_from_checkpoint(generator_payload(src))
+    assert cfg_new["flow_units"] == "pixels" and model_new.flow_units == "pixels"
+    # Pre-fix checkpoints with arch metadata lacking flow_units fall back to "normalized".
+    legacy_payload = generator_payload(src)
+    legacy_payload["arch"].pop("flow_units")
+    model_old, cfg_old = impl.vsr_build_from_checkpoint(legacy_payload)
+    assert cfg_old["flow_units"] == "normalized" and model_old.flow_units == "normalized"
 
 
 def test_vsr_mismatch_raises():

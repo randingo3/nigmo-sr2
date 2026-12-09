@@ -44,6 +44,8 @@ def build_parser():
     g.add_argument("--causal_post", action="store_true", default=None,
                    help="force-enable the causal refiner (zero-init identity if the checkpoint has none)")
     g.add_argument("--causal_post_blocks", type=int, default=None)
+    g.add_argument("--flow_units", type=str, default=None, choices=["pixels", "normalized"],
+                   help="PropVSR flow units (default: read from checkpoint; legacy checkpoints use normalized)")
 
     g = ap.add_argument_group("BasicVSR++")
     g.add_argument("--chunk", type=int, default=30, help="frames per chunk (0 = whole clip at once)")
@@ -83,7 +85,7 @@ def main(argv=None):
 
     overrides = dict(T=args.T, scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks,
                      lr_train_crop=args.lr_train_crop, causal_post=args.causal_post,
-                     causal_post_blocks=args.causal_post_blocks)
+                     causal_post_blocks=args.causal_post_blocks, flow_units=args.flow_units)
     distill = None
     if args.distill:
         distill = DistillOptions(lr_root=args.distill_root or args.lr_root, steps=args.distill_steps,

@@ -52,6 +52,7 @@ def load_vsr_model(weights: str, device: torch.device, precision: str = "fp16",
                 T=cfg.get("T", 5), device=device, steps=max(0, distill.steps), crop=max(0, distill.crop),
                 lr=distill.lr, out_path=(distill.out or None), rebuild=distill.rebuild, seed=distill.seed,
                 causal_post=bool(cfg.get("causal_post", False)), causal_post_blocks=int(cfg.get("causal_post_blocks", 3)),
+                flow_units=str(cfg.get("flow_units", "normalized")),
             )
             print(f"[distill] {'KD completed' if ran_kd else 'student cache loaded'} | "
                   f"student={student_blocks} blocks | {cache_path}")

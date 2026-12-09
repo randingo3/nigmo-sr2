@@ -20,7 +20,7 @@ import torch
 import torch.nn.functional as F
 
 from ...common.checkpoint import extract_generator_state
-from ...common.flow import make_base_grid, warp_with_flow
+from ...common.flow import make_base_grid
 from ..archs.propvsr import PropVSRNet
 from .calibration import CalibrationSampler
 from .remap import depth_map, initialize_student_from_teacher
@@ -37,7 +37,7 @@ def _center_fused(model: PropVSRNet, lr_stack: Sequence[torch.Tensor]) -> torch.
     for t in range(c + 1):
         if t > 0:
             flow = model.flow(lr_stack[t - 1], lr_stack[t])
-            h = warp_with_flow(h, flow, base_grid)
+            h = model._warp_feat(h, flow, base_grid)
         h = model.fuse_fwd(torch.cat([feats[t], h], dim=1))
     h_fwd = h
 
@@ -45,7 +45,7 @@ def _center_fused(model: PropVSRNet, lr_stack: Sequence[torch.Tensor]) -> torch.
     for t in range(k - 1, c - 1, -1):
         if t < k - 1:
             flow = model.flow(lr_stack[t + 1], lr_stack[t])
-            h = warp_with_flow(h, flow, base_grid)
+            h = model._warp_feat(h, flow, base_grid)
         h = model.fuse_bwd(torch.cat([feats[t], h], dim=1))
     h_bwd = h
 
@@ -100,7 +100,8 @@ def default_distill_path(weights: str, student_blocks: int) -> str:
 
 def _cache_matches(meta: dict, source_weights: str, student_blocks: int, scale: int, n_feats: int, T: int,
                    steps: int, crop: int, lr: float, seed: int, feature_points: int,
-                   causal_post: bool = False, causal_post_blocks: int = 3) -> bool:
+                   causal_post: bool = False, causal_post_blocks: int = 3,
+                   flow_units: str = "normalized") -> bool:
     if not isinstance(meta, dict):
         return False
     sig = _checkpoint_signature(source_weights)
@@ -117,6 +118,7 @@ def _cache_matches(meta: dict, source_weights: str, student_blocks: int, scale: 
         "feature_points": int(feature_points),
         "causal_post": bool(causal_post),
         "causal_post_blocks": int(causal_post_blocks),
+        "flow_units": str(flow_units),
     }
     return all(meta.get(k) == v for k, v in expected.items())
 
@@ -140,6 +142,7 @@ def distill_propvsr(
     feature_points: int = 8,
     causal_post: bool = False,
     causal_post_blocks: int = 3,
+    flow_units: str = "normalized",
 ) -> Tuple[PropVSRNet, str, bool]:
     """Return a prepared student, cache path, and whether KD ran this call."""
     if student_blocks >= teacher_blocks:
@@ -155,11 +158,12 @@ def distill_propvsr(
             cached = torch.load(out_path, map_location="cpu")
             if isinstance(cached, dict) and _cache_matches(
                 cached.get("distill_meta", {}), source_weights, student_blocks, scale, n_feats, T,
-                steps, crop, lr, seed, feature_points, causal_post, causal_post_blocks
+                steps, crop, lr, seed, feature_points, causal_post, causal_post_blocks, flow_units
             ):
                 student = PropVSRNet(
                     scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T,
                     causal_post=causal_post, causal_post_blocks=causal_post_blocks,
+                    flow_units=flow_units,
                 )
                 student.load_state_dict(extract_generator_state(cached), strict=True)
                 print(f"[distill] using cached {student_blocks}-block student: {out_path}")
@@ -170,6 +174,7 @@ def distill_propvsr(
     student = PropVSRNet(
         scale=scale, n_feats=n_feats, n_resblocks=student_blocks, T=T,
         causal_post=causal_post, causal_post_blocks=causal_post_blocks,
+        flow_units=flow_units,
     )
     mapping, incompat = initialize_student_from_teacher(
         student, teacher_state, teacher_blocks, student_blocks
@@ -180,7 +185,7 @@ def distill_propvsr(
         print(f"[distill] init missing keys: {len(incompat.missing_keys)}")
 
     if steps > 0:
-        teacher = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=teacher_blocks, T=T)
+        teacher = PropVSRNet(scale=scale, n_feats=n_feats, n_resblocks=teacher_blocks, T=T, flow_units=flow_units)
         inc = teacher.load_state_dict(teacher_state, strict=False)
         if inc.missing_keys:
             print(f"[distill] WARNING: teacher missing {len(inc.missing_keys)} keys")
@@ -281,10 +286,11 @@ def distill_propvsr(
         "feature_points": int(feature_points),
         "causal_post": bool(causal_post),
         "causal_post_blocks": int(causal_post_blocks),
+        "flow_units": str(flow_units),
         "depth_map": mapping,
     }
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     cpu_state = {k: v.detach().cpu() for k, v in student.state_dict().items()}
-    torch.save({"G": cpu_state, "distill_meta": meta}, out_path)
+    torch.save({"G": cpu_state, "arch": student.arch_config(), "distill_meta": meta}, out_path)
     print(f"[distill] saved student checkpoint: {out_path}")
     return student, out_path, steps > 0

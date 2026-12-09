@@ -69,6 +69,8 @@ def infer_config_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
         cfg["causal_post"] = any(k.startswith("post_refine.") for k in sd)
         if cfg["causal_post"]:
             cfg["causal_post_blocks"] = _max_index(sd, "post_refine.body.", 2)
+        # Checkpoints without arch.flow_units predate pixel-space LRFlow.
+        cfg["flow_units"] = "normalized"
     else:
         cfg["temporal_mode"] = "offset_attn" if any(k.startswith("align.") for k in sd) else "stack_only"
         if cfg["temporal_mode"] == "stack_only" and "reduce.weight" in sd:
@@ -111,6 +113,10 @@ def resolve_config(obj, sd=None, overrides: Optional[Dict[str, Any]] = None,
     cfg.update({k: v for k, v in (fallbacks or {}).items() if v is not None})
     cfg.update(_from_train_config(obj, name))
     cfg.update(infer_config_from_state(sd) if not meta else {})
+    if name == "propvsr" and "flow_units" not in meta:
+        # Preserve legacy normalized flow convention for pre-fix checkpoints that
+        # carry arch metadata but predate the flow_units field.
+        cfg["flow_units"] = "normalized"
     cfg.update(meta)
     cfg.update({k: v for k, v in (overrides or {}).items() if v is not None})
     return cfg

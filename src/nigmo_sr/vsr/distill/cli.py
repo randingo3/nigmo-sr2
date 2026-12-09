@@ -46,6 +46,7 @@ def main(argv=None):
         student_blocks=args.student_blocks, T=cfg.get("T", 5), device=device, steps=max(0, args.steps),
         crop=max(0, args.crop), lr=args.lr, out_path=args.out or None, rebuild=args.rebuild, seed=args.seed,
         causal_post=cfg.get("causal_post", False), causal_post_blocks=cfg.get("causal_post_blocks", 3),
+        flow_units=cfg.get("flow_units", "normalized"),
     )
     print(f"[distill] {'KD completed' if ran else 'cached student up to date'}: {path}")
     return 0
