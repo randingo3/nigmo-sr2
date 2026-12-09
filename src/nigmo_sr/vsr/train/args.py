@@ -26,6 +26,7 @@ def build_gan_parser():
     g.add_argument('--num_workers', type=int, default=4)
     g.add_argument('--amp', action='store_true')
     g.add_argument('--grad_clip', type=float, default=1.0)
+    g.add_argument('--ema_decay', type=float, default=0.999, help='Generator EMA decay (0 disables)')
 
     # generator arch
     g = ap.add_argument_group("generator")
@@ -196,6 +197,7 @@ def build_basicvsrpp_parser():
     g.add_argument("--amp", action="store_true")
     g.add_argument("--grad_clip", type=float, default=0.0, help="0 disables clipping")
     g.add_argument("--eta_min", type=float, default=1e-7)
+    g.add_argument("--ema_decay", type=float, default=0.999, help="Generator EMA decay (0 disables)")
 
     # optional perceptual / GAN objectives (all 0 by default = pure Charbonnier)
     g = ap.add_argument_group("optional perceptual / GAN losses (0 disables)")

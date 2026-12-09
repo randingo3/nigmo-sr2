@@ -6,6 +6,7 @@ from ...metrics import psnr, ssim
 
 def validate(model, val_loader, device, *, save_dir=None, step=None, scale=2, max_save=16, lpips_metric=None):
     """Mean PSNR/SSIM (and LPIPS) over ``val_loader``; saves triplets of the first batch."""
+    was_training = model.training
     model.eval()
     p_list, s_list, l_list = [], [], []
     with torch.no_grad():
@@ -19,7 +20,7 @@ def validate(model, val_loader, device, *, save_dir=None, step=None, scale=2, ma
             if (save_dir is not None) and (step is not None):
                 save_triplets(lr, sr, hr, save_dir, step, scale, max_save)
                 save_dir = None  # only first batch
-    model.train()
+    model.train(was_training)
     psnr_avg = sum(p_list) / len(p_list)
     ssim_avg = sum(s_list) / len(s_list)
     lpips_avg = (sum(l_list) / len(l_list)) if l_list else None

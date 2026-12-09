@@ -38,6 +38,19 @@ def grad_scaler(enabled: bool):
     return torch.cuda.amp.GradScaler(enabled=enabled)
 
 
+def scaler_step_and_update(scaler, optimizer, scheduler=None) -> bool:
+    """Run ``scaler.step(optimizer)`` + ``scaler.update()``, stepping ``scheduler`` only if
+    the optimizer actually stepped (no FP16 inf/nan overflow).
+    """
+    scale_before = scaler.get_scale() if scaler.is_enabled() else None
+    scaler.step(optimizer)
+    scaler.update()
+    stepped = (scale_before is None) or (scaler.get_scale() >= scale_before)
+    if scheduler is not None and stepped:
+        scheduler.step()
+    return stepped
+
+
 def setup_model(model: torch.nn.Module, device: torch.device, precision: str):
     torch.backends.cudnn.benchmark = True
     torch.backends.cuda.matmul.allow_tf32 = True

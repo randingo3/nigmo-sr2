@@ -23,6 +23,7 @@ def add_experiment_args(ap, *, steps=40000, batch_size=16, hr_crop=256, scale=2,
     g.add_argument("--batch_size", type=int, default=batch_size)
     g.add_argument("--steps", type=int, default=steps)
     g.add_argument("--num_workers", type=int, default=8)
+    g.add_argument("--ema_decay", type=float, default=0.999, help="Generator EMA decay (0 disables)")
     return g
 
 

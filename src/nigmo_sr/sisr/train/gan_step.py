@@ -5,8 +5,8 @@ from dataclasses import dataclass
 import torch
 
 from ...common.checkpoint import save_ckpt
-from ...common.runtime import grad_scaler, train_autocast
-from ...common.train_utils import ramp
+from ...common.runtime import grad_scaler, scaler_step_and_update, train_autocast
+from ...common.train_utils import ramp, set_requires_grad
 from ...losses import d_hinge, feature_matching, g_hinge
 
 
@@ -34,12 +34,15 @@ def make_gan_optim(G, D, args) -> GANOptim:
 
 
 def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weight: float,
-             adv_warmup: int, fm_weight: float) -> dict:
-    """One hinge-GAN iteration: D update, then G update (rec + adv + feature matching)."""
-    # 1) Update D (hinge)
+             adv_warmup: int, fm_weight: float, ema=None) -> dict:
+    """One hinge-GAN iteration: single G forward, D update, then G update (rec + adv + FM)."""
+    # 0) Single Generator forward pass reused across D (detached) and G updates
     with train_autocast(True):
-        with torch.no_grad():
-            fake = G(lr_img)  # do NOT clamp before loss
+        fake = G(lr_img)
+
+    # 1) Update D (hinge)
+    set_requires_grad(D, True)
+    with train_autocast(True):
         real_logits, _ = D(hr_img, return_feats=True)
         fake_logits, _ = D(fake.detach(), return_feats=True)
         loss_D = d_hinge(real_logits, fake_logits)
@@ -48,18 +51,17 @@ def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weig
     o.scaler_D.scale(loss_D).backward()
     o.scaler_D.unscale_(o.opt_D)
     torch.nn.utils.clip_grad_norm_(D.parameters(), max_norm=1.0)
-    o.scaler_D.step(o.opt_D)
-    o.scaler_D.update()
-    o.sched_D.step()
+    scaler_step_and_update(o.scaler_D, o.opt_D, o.sched_D)
 
-    # 2) Update G (rec + adv + FM)
+    # 2) Update G (rec + adv + FM) with D frozen so D grads aren't computed
+    set_requires_grad(D, False)
     with train_autocast(True):
-        fake = G(lr_img)  # forward again after D step
         loss_rec = rec_loss(fake, hr_img)
         fake_logits, fake_feats = D(fake, return_feats=True)
         loss_adv = g_hinge(fake_logits)
-        # Feature matching (recompute real feats under current D)
-        _, real_feats = D(hr_img, return_feats=True)
+        # Feature matching (recompute real feats under updated D without autograd)
+        with torch.no_grad():
+            _, real_feats = D(hr_img, return_feats=True)
         loss_fm = feature_matching(real_feats, fake_feats)
         adv_w = ramp(adv_weight, step, adv_warmup)
         loss_G = loss_rec + adv_w * loss_adv + fm_weight * loss_fm
@@ -68,15 +70,15 @@ def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weig
     o.scaler_G.scale(loss_G).backward()
     o.scaler_G.unscale_(o.opt_G)
     torch.nn.utils.clip_grad_norm_(G.parameters(), max_norm=1.0)
-    o.scaler_G.step(o.opt_G)
-    o.scaler_G.update()
-    o.sched_G.step()
+    g_stepped = scaler_step_and_update(o.scaler_G, o.opt_G, o.sched_G)
+    if ema is not None and g_stepped:
+        ema.update(G)
 
     return dict(fake=fake, loss_D=loss_D, loss_G=loss_G, loss_rec=loss_rec, loss_adv=loss_adv,
                 loss_fm=loss_fm, adv_w=adv_w)
 
 
-def save_gan_state(path: str, G, D, o: GANOptim, step: int, **extra):
+def save_gan_state(path: str, G, D, o: GANOptim, step: int, ema=None, **extra):
     state = {
         "G": G.state_dict(),
         "D": D.state_dict(),
@@ -88,13 +90,15 @@ def save_gan_state(path: str, G, D, o: GANOptim, step: int, **extra):
         "scaler_D": o.scaler_D.state_dict(),
         "step": step,
     }
+    if ema is not None:
+        state["G_ema"] = ema.state_dict()
     if hasattr(G, "arch_config"):
         state["arch"] = G.arch_config()
     state.update(extra)
     save_ckpt(state, path)
 
 
-def load_gan_state(path: str, G, D, o: GANOptim, device) -> int:
+def load_gan_state(path: str, G, D, o: GANOptim, device, ema=None) -> int:
     """Restore an exact training state; returns the step to continue from."""
     ckpt = torch.load(path, map_location=device)
     G.load_state_dict(ckpt["G"])
@@ -107,4 +111,9 @@ def load_gan_state(path: str, G, D, o: GANOptim, device) -> int:
         o.scaler_G.load_state_dict(ckpt["scaler_G"])
     if "scaler_D" in ckpt:
         o.scaler_D.load_state_dict(ckpt["scaler_D"])
+    if ema is not None:
+        if "G_ema" in ckpt:
+            ema.load_state_dict(ckpt["G_ema"])
+        else:
+            ema.sync_from(G)
     return int(ckpt.get("step", 0))

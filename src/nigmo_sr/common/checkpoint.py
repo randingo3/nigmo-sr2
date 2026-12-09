@@ -33,11 +33,12 @@ def strip_prefixes(sd: Dict[str, torch.Tensor], prefixes=("module.",)) -> Dict[s
     return out
 
 
-def extract_generator_state(obj, *, strip=("module.",)) -> Dict[str, torch.Tensor]:
+def extract_generator_state(obj, *, strip=("module.",), prefer_ema: bool = False) -> Dict[str, torch.Tensor]:
     """Return the generator state dict from any checkpoint format the repo uses."""
     state = None
+    keys = ("G_ema",) + _GENERATOR_KEYS if prefer_ema else _GENERATOR_KEYS
     if isinstance(obj, dict):
-        for key in _GENERATOR_KEYS:
+        for key in keys:
             value = obj.get(key)
             if isinstance(value, dict):
                 state = value

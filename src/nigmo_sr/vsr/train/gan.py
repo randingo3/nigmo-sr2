@@ -15,8 +15,8 @@ from ...common.checkpoint import save_ckpt, save_generator
 from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
 from ...common.paths import dataset_dirs
-from ...common.runtime import grad_scaler, train_autocast
-from ...common.train_utils import ramp, set_requires_grad
+from ...common.runtime import grad_scaler, scaler_step_and_update, train_autocast
+from ...common.train_utils import ModelEMA, ramp, set_requires_grad
 from ...discriminators import PatchDiscriminator
 from ...losses import CompositeLoss, GTTemporalHighFreqDeltaLoss, TemporalWarpConsistencyLoss
 from ...losses import d_hinge, feature_matching, g_hinge
@@ -182,6 +182,7 @@ def main(argv=None):
         G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T, lr_train_crop=lr_train_crop).to(device)
     D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
     Dt = PatchDiscriminator(in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+    ema = ModelEMA(G, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
 
     recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc,
                                pixel_mode='l1', freq_cutoff=args.freq_cutoff, variant="vsr").to(device)
@@ -225,6 +226,11 @@ def main(argv=None):
         _load_discriminators_resume(ckpt, D, Dt, opt_D, opt_Dt, sched_D, sched_Dt)
         if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
         if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
+        if ema is not None:
+            if 'G_ema' in ckpt:
+                ema.load_state_dict(ckpt['G_ema'])
+            else:
+                ema.sync_from(G)
         start_step = int(ckpt.get('step', 0))
         print(f'Resumed @ step {start_step}')
         old_cfg = ckpt.get('train_config', {}) if isinstance(ckpt, dict) else {}
@@ -267,6 +273,8 @@ def main(argv=None):
                 if args.temporal_disc_mode == 'delta':
                     print('[warn] Loading pretrained Dt weights while --temporal_disc_mode=delta. Shapes are compatible, but Dt input semantics changed from RGB triplets.')
                 load_pretrained_discriminators(D, Dt, args.pretrained, device)
+            if ema is not None:
+                ema.sync_from(G)
 
     # Archives an existing run folder only for fresh runs (not --resume).
     ckpt_dir = start_experiment(args, log_name="training_log.txt")
@@ -283,7 +291,7 @@ def main(argv=None):
         print(f'[temporal] freeze spatial={args.freeze_spatial} steps | freeze pre-temporal={args.freeze_pre_temporal} steps | post LR x{args.lr_post_mult:g}')
 
     t0 = time.time()
-    G.train(); D.train()
+    G.train(); D.train(); Dt.train()
     train_iter = iter(train_dl)
     epoch = 1
     iters_per_epoch = len(train_dl)
@@ -314,51 +322,7 @@ def main(argv=None):
             c0 = len(hr_stack) // 2
             hr_center = hr_stack[c0]
 
-        # ---------------- Train spatial D ----------------
-        set_requires_grad(D, True)
-        set_requires_grad(Dt, True)
-        set_requires_grad(G, False)
-
-        opt_D.zero_grad(set_to_none=True)
-        with train_autocast(args.amp):
-            sr_seq_d, gt_seq_d, lr_centers_d, active_start_d = _training_sequences(
-                G, lr_stack, hr_stack, args
-            )
-            sr_active_d = sr_seq_d[active_start_d:]
-            gt_active_d = gt_seq_d[active_start_d:]
-            center_d = len(sr_active_d) // 2
-            sr_center_d = sr_active_d[center_d]
-            hr_center_d = gt_active_d[center_d]
-
-            real_logits, _ = D(hr_center_d, return_feats=True)
-            fake_logits, _ = D(sr_center_d.detach(), return_feats=True)
-            loss_D = d_hinge(real_logits, fake_logits)
-
-        scaler_D.scale(loss_D).backward()
-        scaler_D.unscale_(opt_D)
-        if args.grad_clip is not None:
-            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
-        scaler_D.step(opt_D)
-
-        # ---------------- Train temporal Dt ----------------
-        opt_Dt.zero_grad(set_to_none=True)
-        with train_autocast(args.amp):
-            real_temp_d = _temporal_disc_batch(gt_active_d, args.temporal_disc_mode)
-            fake_temp_d = _temporal_disc_batch([x.detach() for x in sr_active_d], args.temporal_disc_mode)
-            rlog_t, _ = Dt(real_temp_d, return_feats=True)
-            flog_t, _ = Dt(fake_temp_d, return_feats=True)
-            loss_Dt = d_hinge(rlog_t, flog_t)
-
-        scaler_D.scale(loss_Dt).backward()
-        scaler_D.unscale_(opt_Dt)
-        if args.grad_clip is not None:
-            torch.nn.utils.clip_grad_norm_(Dt.parameters(), args.grad_clip)
-        scaler_D.step(opt_Dt)
-        scaler_D.update()
-
-        # ---------------- Train G ----------------
-        set_requires_grad(D, False)
-        set_requires_grad(Dt, False)
+        # ---------------- Single Generator forward pass (reused for D, Dt, and G) ----------------
         freeze_pre_now, freeze_spatial_now = _apply_generator_freeze_policy(G, step, args, start_step)
 
         if args.causal_post:
@@ -369,7 +333,6 @@ def main(argv=None):
             if args.freeze_spatial > 0 and step == start_step + args.freeze_spatial + 1:
                 print(f'[freeze] step {step} | spatial trunk/ups/tail unfrozen')
 
-        opt_G.zero_grad(set_to_none=True)
         with train_autocast(args.amp):
             sr_seq, gt_seq, lr_centers, active_start = _training_sequences(
                 G, lr_stack, hr_stack, args
@@ -381,6 +344,48 @@ def main(argv=None):
             sr_center = sr_active[center_i]
             hr_center = gt_active[center_i]
 
+        # ---------------- Train spatial D ----------------
+        set_requires_grad(D, True)
+        set_requires_grad(Dt, True)
+
+        scale_d_before = scaler_D.get_scale() if scaler_D.is_enabled() else None
+        opt_D.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
+            real_logits, _ = D(hr_center, return_feats=True)
+            fake_logits, _ = D(sr_center.detach(), return_feats=True)
+            loss_D = d_hinge(real_logits, fake_logits)
+
+        scaler_D.scale(loss_D).backward()
+        scaler_D.unscale_(opt_D)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
+        scaler_D.step(opt_D)
+
+        # ---------------- Train temporal Dt ----------------
+        opt_Dt.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
+            real_temp_d = _temporal_disc_batch(gt_active, args.temporal_disc_mode)
+            fake_temp_d = _temporal_disc_batch([x.detach() for x in sr_active], args.temporal_disc_mode)
+            rlog_t, _ = Dt(real_temp_d, return_feats=True)
+            flog_t, _ = Dt(fake_temp_d, return_feats=True)
+            loss_Dt = d_hinge(rlog_t, flog_t)
+
+        scaler_D.scale(loss_Dt).backward()
+        scaler_D.unscale_(opt_Dt)
+        if args.grad_clip is not None:
+            torch.nn.utils.clip_grad_norm_(Dt.parameters(), args.grad_clip)
+        scaler_D.step(opt_Dt)
+        scaler_D.update()
+        d_stepped = (scale_d_before is None) or (scaler_D.get_scale() >= scale_d_before)
+        if d_stepped:
+            sched_D.step(); sched_Dt.step()
+
+        # ---------------- Train G ----------------
+        set_requires_grad(D, False)
+        set_requires_grad(Dt, False)
+
+        opt_G.zero_grad(set_to_none=True)
+        with train_autocast(args.amp):
             # Keep the expensive composite reconstruction objective on one
             # representative output, while temporal losses supervise the full
             # active recurrent tail.
@@ -438,10 +443,9 @@ def main(argv=None):
         scaler_G.unscale_(opt_G)
         if args.grad_clip is not None:
             torch.nn.utils.clip_grad_norm_(G.parameters(), args.grad_clip)
-        scaler_G.step(opt_G)
-        scaler_G.update()
-
-        sched_G.step(); sched_D.step(); sched_Dt.step()
+        g_stepped = scaler_step_and_update(scaler_G, opt_G, sched_G)
+        if ema is not None and g_stepped:
+            ema.update(G)
 
         if step % args.print_every == 0:
             dt = time.time() - t0
@@ -455,7 +459,8 @@ def main(argv=None):
 
         if step % args.val_every == 0:
             save_root = os.path.join(ckpt_dir, "val_vis_vsr") if step % args.val_save_every == 0 else None
-            v_psnr, v_ssim, v_lpips = validate(G, val_dl, device, save_root=save_root, step=step, scale=args.scale,
+            eval_G = ema.module if ema is not None else G
+            v_psnr, v_ssim, v_lpips = validate(eval_G, val_dl, device, save_root=save_root, step=step, scale=args.scale,
                                                lpips_metric=lpips_metric, T=args.T, val_crop=args.val_crop,
                                                val_max_save=args.val_max_save)
             msg = f"[VAL{'/clean' if args.hr_only else ''}] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}"
@@ -463,14 +468,14 @@ def main(argv=None):
             print(msg)
             if val_dl_degraded is not None:
                 d_root = os.path.join(ckpt_dir, "val_vis_vsr_degraded") if save_root else None
-                d_psnr, d_ssim, d_lpips = validate(G, val_dl_degraded, device, save_root=d_root, step=step,
+                d_psnr, d_ssim, d_lpips = validate(eval_G, val_dl_degraded, device, save_root=d_root, step=step,
                                                    scale=args.scale, lpips_metric=lpips_metric, T=args.T,
                                                    val_crop=args.val_crop, val_max_save=args.val_max_save)
                 msg = f"[VAL/degraded] step {step} | PSNR {d_psnr:.2f} dB | SSIM {d_ssim:.4f}"
                 if d_lpips is not None: msg += f" | LPIPS {d_lpips:.4f}"
                 print(msg)
             ckpt_path = os.path.join(ckpt_dir, f"vsr_ckpt_step{step:07d}.pt")
-            save_ckpt({
+            ckpt_payload = {
                 'G': G.state_dict(),
                 'arch': G.arch_config(),
                 'D': D.state_dict(),
@@ -492,9 +497,14 @@ def main(argv=None):
                 'val_psnr': v_psnr,
                 'val_ssim': v_ssim,
                 'train_config': vars(args)
-            }, ckpt_path)
+            }
+            if ema is not None:
+                ckpt_payload['G_ema'] = ema.state_dict()
+            save_ckpt(ckpt_payload, ckpt_path)
 
     save_generator(G, os.path.join(ckpt_dir, "vsr_G_final.pt"), train_config=vars(args))
+    if ema is not None:
+        save_generator(ema.module, os.path.join(ckpt_dir, "vsr_G_ema_final.pt"), train_config=vars(args))
 
 
 

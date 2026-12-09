@@ -14,8 +14,8 @@ from ...common.checkpoint import extract_generator_state, save_ckpt, save_genera
 from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
 from ...common.paths import dataset_dirs
-from ...common.runtime import grad_scaler
-from ...common.train_utils import ramp, set_requires_grad
+from ...common.runtime import grad_scaler, scaler_step_and_update
+from ...common.train_utils import ModelEMA, ramp, set_requires_grad
 from ...discriminators import PatchDiscriminator
 from ...losses import CompositeLoss, charbonnier, d_hinge, feature_matching, g_hinge
 from ..archs.basicvsrpp import BasicVSRPP, load_pretrained_flexible
@@ -165,6 +165,8 @@ def main(argv=None):
     else:
         print("[spynet] WARNING: training SPyNet from scratch; this differs from the standard BasicVSR++ recipe.")
 
+    ema = ModelEMA(model, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
+
     spynet_params = list(model.spynet.parameters())
     spynet_ids = {id(p) for p in spynet_params}
     main_params = [p for p in model.parameters() if id(p) not in spynet_ids]
@@ -233,6 +235,11 @@ def main(argv=None):
                 sched_D.load_state_dict(ckpt["sched_D"])
             if "scaler_D" in ckpt:
                 scaler_D.load_state_dict(ckpt["scaler_D"])
+        if ema is not None:
+            if "G_ema" in ckpt:
+                ema.load_state_dict(ckpt["G_ema"])
+            else:
+                ema.sync_from(model)
         start_step = int(ckpt.get("step", 0))
         print(f"[resume] step {start_step}")
 
@@ -298,9 +305,7 @@ def main(argv=None):
             scaler_D.unscale_(opt_D)
             if args.grad_clip and args.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
-            scaler_D.step(opt_D)
-            scaler_D.update()
-            sched_D.step()
+            scaler_step_and_update(scaler_D, opt_D, sched_D)
             loss_d_val = float(loss_D.item())
             set_requires_grad(D, False)
 
@@ -327,9 +332,9 @@ def main(argv=None):
         scaler.unscale_(optimizer)
         if args.grad_clip and args.grad_clip > 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), args.grad_clip)
-        scaler.step(optimizer)
-        scaler.update()
-        scheduler.step()
+        stepped = scaler_step_and_update(scaler, optimizer, scheduler)
+        if ema is not None and stepped:
+            ema.update(model)
 
         if step % args.print_every == 0:
             dt = time.time() - t0
@@ -350,8 +355,9 @@ def main(argv=None):
             save_dir = None
             if step % args.val_save_every == 0:
                 save_dir = os.path.join(ckpt_dir, "val_vis_basicvsrpp")
+            eval_model = ema.module if ema is not None else model
             v_psnr, v_ssim = validate_clips(
-                model,
+                eval_model,
                 val_dl,
                 device,
                 amp=args.amp,
@@ -364,7 +370,7 @@ def main(argv=None):
             print(f"[VAL{'/clean' if args.hr_only else ''}] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}")
             if val_dl_degraded is not None:
                 d_psnr, d_ssim = validate_clips(
-                    model,
+                    eval_model,
                     val_dl_degraded,
                     device,
                     amp=args.amp,
@@ -387,6 +393,8 @@ def main(argv=None):
                 "arch": model.arch_config(),
                 "args": vars(args),
             }
+            if ema is not None:
+                payload["G_ema"] = ema.state_dict()
             if use_gan:
                 payload.update({
                     "D": D.state_dict(),
@@ -397,6 +405,8 @@ def main(argv=None):
             save_ckpt(payload, ckpt_path)
 
     save_generator(model, os.path.join(ckpt_dir, "basicvsrpp_G_final.pt"), args=vars(args))
+    if ema is not None:
+        save_generator(ema.module, os.path.join(ckpt_dir, "basicvsrpp_G_ema_final.pt"), args=vars(args))
     print("[done] training complete")
 
 

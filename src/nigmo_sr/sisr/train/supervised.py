@@ -13,7 +13,8 @@ from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
 from ...common.log import log
 from ...common.paths import dataset_dirs
-from ...common.runtime import grad_scaler, train_autocast
+from ...common.runtime import grad_scaler, scaler_step_and_update, train_autocast
+from ...common.train_utils import ModelEMA
 from ...losses import CompositeLoss
 from ..archs import make_generator
 from ..data import PairedSISRDataset
@@ -46,6 +47,7 @@ def main(argv=None):
     val_dir = f"{exp_dir}/val_vis"
 
     model = make_generator(args).to(device)
+    ema = ModelEMA(model, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd, betas=(0.9, 0.99))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.steps, eta_min=args.lr * 0.1)
     scaler = grad_scaler(True)
@@ -60,11 +62,18 @@ def main(argv=None):
         scheduler.load_state_dict(ckpt["scheduler"])
         if "scaler" in ckpt:
             scaler.load_state_dict(ckpt["scaler"])
+        if ema is not None:
+            if "G_ema" in ckpt:
+                ema.load_state_dict(ckpt["G_ema"])
+            else:
+                ema.sync_from(model)
         start_step = int(ckpt.get("step", 0))
         log(f"Resumed from {args.resume} @ step {start_step}")
     elif args.pretrained:
         inc = model.load_state_dict(extract_generator_state(torch.load(args.pretrained, map_location=device)),
                                     strict=False)
+        if ema is not None:
+            ema.sync_from(model)
         log(f"Loaded pretrained from {args.pretrained} (strict=False). "
             f"Missing: {len(inc.missing_keys)} Unexpected: {len(inc.unexpected_keys)}")
 
@@ -84,9 +93,9 @@ def main(argv=None):
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            scaler.step(opt)
-            scaler.update()
-            scheduler.step()
+            stepped = scaler_step_and_update(scaler, opt, scheduler)
+            if ema is not None and stepped:
+                ema.update(model)
 
             if step % args.log_every == 0:
                 dt = time.time() - t0
@@ -96,10 +105,11 @@ def main(argv=None):
 
             if step % args.val_every == 0:
                 save_dir = val_dir if step % args.val_save_every == 0 else None
-                v_psnr, v_ssim, _ = validate(model, val_dl, device, save_dir=save_dir, step=step,
+                eval_model = ema.module if ema is not None else model
+                v_psnr, v_ssim, _ = validate(eval_model, val_dl, device, save_dir=save_dir, step=step,
                                              scale=args.scale, max_save=args.val_max_save)
                 log(format_val("VAL", step, v_psnr, v_ssim))
-                save_ckpt({
+                ckpt_payload = {
                     "model": model.state_dict(),
                     "arch": model.arch_config(),
                     "optimizer": opt.state_dict(),
@@ -110,13 +120,18 @@ def main(argv=None):
                     "val_ssim": v_ssim,
                     "cfg": {"scale": args.scale, "n_feats": args.n_feats, "n_resblocks": args.n_resblocks,
                             "hr_crop": args.hr_crop, "batch_size": args.batch_size, "total_steps": args.steps},
-                }, ckpt_path.replace(".pt", f"_{step}.pt"))
+                }
+                if ema is not None:
+                    ckpt_payload["G_ema"] = ema.state_dict()
+                save_ckpt(ckpt_payload, ckpt_path.replace(".pt", f"_{step}.pt"))
 
             if step >= args.steps:
                 break
 
-    save_ckpt({"model": model.state_dict(), "arch": model.arch_config(), "step": step},
-              ckpt_path.replace(".pt", "_last.pt"))
+    last_payload = {"model": model.state_dict(), "arch": model.arch_config(), "step": step}
+    if ema is not None:
+        last_payload["G_ema"] = ema.state_dict()
+    save_ckpt(last_payload, ckpt_path.replace(".pt", "_last.pt"))
     log("Done.")
 
 

@@ -12,6 +12,7 @@ from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
 from ...common.log import log
 from ...common.paths import dataset_dirs
+from ...common.train_utils import ModelEMA
 from ...common.visualize import save_lr_aug_batch
 from ...discriminators import PatchDiscriminator
 from ...losses import CompositeLoss
@@ -64,14 +65,17 @@ def main(argv=None):
     G = make_generator(args).to(device)
     D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
     o = make_gan_optim(G, D, args)
+    ema = ModelEMA(G, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
 
     if args.resume:
-        start_step = load_gan_state(args.resume, G, D, o, device)
+        start_step = load_gan_state(args.resume, G, D, o, device, ema=ema)
         log(f"Resumed @ step {start_step}")
     else:
         start_step = 0
         if args.pretrained:
             G.load_state_dict(extract_generator_state(torch.load(args.pretrained, map_location=device)), strict=True)
+            if ema is not None:
+                ema.sync_from(G)
             log(f"Loaded pretrained G from {args.pretrained}")
 
     rec_loss = CompositeLoss(pixel_mode="l1", l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq,
@@ -99,7 +103,7 @@ def main(argv=None):
                 log(f"[LR-AUG] saved first batch @ step {step} to {lr_aug_dir}")
 
             r = gan_step(G, D, lr_img, hr_img, rec_loss, o, step, adv_weight=args.adv_weight,
-                         adv_warmup=args.adv_warmup, fm_weight=args.fm_weight)
+                         adv_warmup=args.adv_warmup, fm_weight=args.fm_weight, ema=ema)
 
             if step % args.log_every == 0:
                 dt = time.time() - t0
@@ -115,17 +119,18 @@ def main(argv=None):
 
             if step % args.val_every == 0:
                 save_dir = val_dir if step % args.val_save_every == 0 else None
-                v_psnr, v_ssim, v_lpips = validate(G, val_dl_clean, device, save_dir=None, step=step,
+                eval_G = ema.module if ema is not None else G
+                v_psnr, v_ssim, v_lpips = validate(eval_G, val_dl_clean, device, save_dir=None, step=step,
                                                    scale=args.scale, max_save=args.val_max_save,
                                                    lpips_metric=lpips_metric)
                 log(format_val("VAL/clean", step, v_psnr, v_ssim, v_lpips))
                 if val_dl_deg is not None:
-                    vd = validate(G, val_dl_deg, device, save_dir=save_dir, step=step, scale=args.scale,
+                    vd = validate(eval_G, val_dl_deg, device, save_dir=save_dir, step=step, scale=args.scale,
                                   max_save=args.val_max_save, lpips_metric=lpips_metric)
                     log(format_val("VAL/degraded", step, *vd))
 
                 snap = ckpt_path.replace(".pt", f"_{step}_GD.pt")
-                save_gan_state(snap, G, D, o, step, val_psnr=v_psnr, val_ssim=v_ssim, val_lpips=v_lpips)
+                save_gan_state(snap, G, D, o, step, ema=ema, val_psnr=v_psnr, val_ssim=v_ssim, val_lpips=v_lpips)
                 ckpt_counter += 1
                 if args.save_lr_augs and args.lr_aug_save_every_ckpts > 0 \
                         and ckpt_counter % args.lr_aug_save_every_ckpts == 0:
@@ -137,8 +142,10 @@ def main(argv=None):
             if step >= args.steps:
                 break
 
-    save_gan_state(ckpt_path.replace(".pt", "_last_GD.pt"), G, D, o, step)
+    save_gan_state(ckpt_path.replace(".pt", "_last_GD.pt"), G, D, o, step, ema=ema)
     save_generator(G, ckpt_path.replace(".pt", "_last_G.pt"))
+    if ema is not None:
+        save_generator(ema.module, ckpt_path.replace(".pt", "_last_G_ema.pt"))
     log("Done.")
 
 

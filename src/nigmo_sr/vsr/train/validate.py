@@ -66,6 +66,7 @@ def _save_triplets_seq(lr_seq, sr_seq, hr_seq, out_dir, seq_name, step, scale, m
 
 @torch.no_grad()
 def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, lpips_metric=None, T=5, val_crop=0, val_max_save=24):
+    was_training = model.training
     model.eval()
     p_list, s_list, l_list = [], [], []
     for batch in val_loader:
@@ -95,7 +96,7 @@ def validate(model, val_loader, device, *, save_root=None, step=None, scale=2, l
                 scale,
                 max_save=val_max_save
             )
-    model.train()
+    model.train(was_training)
     psnr_avg = sum(p_list)/len(p_list) if p_list else 0.0
     ssim_avg = sum(s_list)/len(s_list) if s_list else 0.0
     lpips_avg = (sum(l_list)/len(l_list)) if l_list else None
@@ -130,6 +131,7 @@ def validate_clips(
     step: int,
     max_save: int,
 ) -> Tuple[float, float]:
+    was_training = model.training
     model.eval()
     p_vals, s_vals = [], []
     for lr, hr, names in loader:
@@ -159,7 +161,7 @@ def validate_clips(
                 row = torch.cat([base.clamp(0, 1), sr[:, i], hr[:, i]], dim=-1)
                 vutils.save_image(row, os.path.join(out_dir, f"step{step:07d}_t{i:03d}.png"))
 
-    model.train()
+    model.train(was_training)
     return (
         sum(p_vals) / max(1, len(p_vals)),
         sum(s_vals) / max(1, len(s_vals)),
