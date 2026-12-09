@@ -36,8 +36,14 @@ def build_gan_parser():
     g.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
     g.add_argument('--flow_units', type=str, default=None, choices=['pixels', 'normalized'],
                     help='PropVSR flow coordinate convention (default: pixels for new runs; auto-matched on --resume).')
+    g.add_argument('--flow_type', type=str, default='simple', choices=['simple', 'pyramid'],
+                    help='Optical flow / alignment module: single-scale (legacy) or 3-level coarse-to-fine pyramid.')
+    g.add_argument('--global_residual', action='store_true',
+                    help='Add bicubic LR skip connection to VSRNet/PropVSR output (opt-in for new runs).')
     g.add_argument('--causal_post', action='store_true',
                     help='Enable causal recurrent post-trunk temporal refinement (PropVSR only).')
+    g.add_argument('--causal_occlusion', action='store_true',
+                    help='Feed warp-confidence/occlusion map + hard scene-cut reset into causal post-trunk refiner.')
     g.add_argument('--causal_post_blocks', type=int, default=3,
                     help='Residual blocks in the lightweight causal post-trunk refiner.')
     g.add_argument('--causal_unroll', type=int, default=5,
@@ -75,6 +81,8 @@ def build_gan_parser():
     g.add_argument('--adv_weight_t', type=float, default=1e-3)
     g.add_argument('--fm_weight_t', type=float, default=10.0)
     g.add_argument('--adv_warmup', type=int, default=3000)
+    g.add_argument('--D_type', type=str, default='patch', choices=['patch', 'unet'],
+                    help='Discriminator architecture: PatchGAN or Real-ESRGAN Spectral-Norm U-Net.')
     g.add_argument('--D_base', type=int, default=64)
     g.add_argument('--D_layers', type=int, default=4)
     g.add_argument('--temporal_disc_mode', type=str, default='rgb', choices=['rgb','delta'],
@@ -140,8 +148,8 @@ def validate_gan_args(ap, args):
             ap.error("freeze step counts must be >= 0.")
         if args.lr_post_mult <= 0:
             ap.error("--lr_post_mult must be > 0.")
-    elif args.freeze_spatial or args.freeze_pre_temporal or args.lr_post_mult != 1.0:
-        ap.error("--freeze_spatial/--freeze_pre_temporal/--lr_post_mult require --causal_post.")
+    elif args.freeze_spatial or args.freeze_pre_temporal or args.lr_post_mult != 1.0 or args.causal_occlusion:
+        ap.error("--freeze_spatial/--freeze_pre_temporal/--lr_post_mult/--causal_occlusion require --causal_post.")
 
 
 BASICVSRPP_DOC = 'BasicVSR++ training (Charbonnier loss, SPyNet warm-up freeze, cosine LR).\n\n    nigmo-train-vsr basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml --exp_name X --dataset Y'
@@ -210,6 +218,8 @@ def build_basicvsrpp_parser():
     g.add_argument("--fm_weight", type=float, default=0.0, help="Discriminator feature matching weight (when adv_weight > 0)")
     g.add_argument("--adv_warmup", type=int, default=3000)
     g.add_argument("--lr_D", type=float, default=1e-4)
+    g.add_argument("--D_type", type=str, default="patch", choices=["patch", "unet"],
+                   help="Discriminator architecture when adv_weight > 0")
     g.add_argument("--D_base", type=int, default=64)
     g.add_argument("--D_layers", type=int, default=4)
 

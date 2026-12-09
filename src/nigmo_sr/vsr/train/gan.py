@@ -17,7 +17,7 @@ from ...common.experiment import start_experiment
 from ...common.paths import dataset_dirs
 from ...common.runtime import grad_scaler, scaler_step_and_update, train_autocast
 from ...common.train_utils import ModelEMA, ramp, set_requires_grad
-from ...discriminators import PatchDiscriminator
+from ...discriminators import build_discriminator
 from ...losses import CompositeLoss, GTTemporalHighFreqDeltaLoss, TemporalWarpConsistencyLoss
 from ...losses import d_hinge, feature_matching, g_hinge
 from ..archs import PropVSRNet, VSRNet
@@ -171,17 +171,31 @@ def main(argv=None):
             causal_post=args.causal_post,
             causal_post_blocks=args.causal_post_blocks,
             flow_units=flow_units,
+            flow_type=args.flow_type,
+            global_residual=args.global_residual,
+            causal_occlusion=args.causal_occlusion,
         ).to(device)
         if args.causal_post:
             print(
                 f"[arch] PropVSR + causal post-trunk refiner | "
-                f"post_blocks={args.causal_post_blocks} | flow_units={flow_units}"
+                f"post_blocks={args.causal_post_blocks} | flow={args.flow_type}/{flow_units} | "
+                f"occlusion={args.causal_occlusion}"
             )
     else:
         lr_train_crop = args.hr_crop // args.scale
-        G = VSRNet(scale=args.scale, n_feats=args.n_feats, n_resblocks=args.n_resblocks, align_feats=args.align_feats, temporal_mode=args.temporal_mode, T=args.T, lr_train_crop=lr_train_crop).to(device)
-    D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
-    Dt = PatchDiscriminator(in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+        G = VSRNet(
+            scale=args.scale,
+            n_feats=args.n_feats,
+            n_resblocks=args.n_resblocks,
+            align_feats=args.align_feats,
+            temporal_mode=args.temporal_mode,
+            T=args.T,
+            lr_train_crop=lr_train_crop,
+            align_type=args.flow_type,
+            global_residual=args.global_residual,
+        ).to(device)
+    D = build_discriminator(args.D_type, in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+    Dt = build_discriminator(args.D_type, in_ch=9, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
     ema = ModelEMA(G, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
 
     recon_loss = CompositeLoss(l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq, l_perc=args.l_perc,

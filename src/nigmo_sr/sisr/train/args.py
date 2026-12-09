@@ -47,6 +47,9 @@ def add_arch_args(ap, *, arch="edsr", n_resblocks=115, n_feats=64, model_preset=
     g.add_argument("--expansion", type=float, default=2.0)
     g.add_argument("--dw_kernel_size", type=int, default=5)
     g.add_argument("--upsample_mode", type=str, default="pixelshuffle", choices=["pixelshuffle", "interp"])
+    g.add_argument("--use_rpb", action="store_true", help="BlindSR UNet: 2D relative positional bias in window attention")
+    g.add_argument("--use_shifted_window", action="store_true", help="BlindSR UNet: alternating shifted-window attention (SW-MSA)")
+    g.add_argument("--icnr_init", action="store_true", help="BlindSR UNet: ICNR initialization for PixelShuffle layers")
     return g
 
 
@@ -68,6 +71,8 @@ def add_gan_args(ap):
     g.add_argument("--adv_weight", type=float, default=1e-3)
     g.add_argument("--fm_weight", type=float, default=10.0)
     g.add_argument("--adv_warmup", type=int, default=3000)
+    g.add_argument("--D_type", type=str, default="patch", choices=["patch", "unet"],
+                   help="Discriminator architecture: PatchGAN or Real-ESRGAN Spectral-Norm U-Net")
     g.add_argument("--D_base", type=int, default=64)
     g.add_argument("--D_layers", type=int, default=4)
     return g

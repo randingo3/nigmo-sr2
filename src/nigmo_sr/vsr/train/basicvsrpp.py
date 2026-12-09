@@ -16,7 +16,7 @@ from ...common.experiment import start_experiment
 from ...common.paths import dataset_dirs
 from ...common.runtime import grad_scaler, scaler_step_and_update
 from ...common.train_utils import ModelEMA, ramp, set_requires_grad
-from ...discriminators import PatchDiscriminator
+from ...discriminators import build_discriminator
 from ...losses import CompositeLoss, charbonnier, d_hinge, feature_matching, g_hinge
 from ..archs.basicvsrpp import BasicVSRPP, load_pretrained_flexible
 from ..data import (
@@ -202,7 +202,8 @@ def main(argv=None):
     use_gan = args.adv_weight > 0
     D = opt_D = sched_D = scaler_D = None
     if use_gan:
-        D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+        D = build_discriminator(getattr(args, "D_type", "patch"), in_ch=3, base=args.D_base,
+                                n_layers=args.D_layers, spectral=True).to(device)
         opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=0.0, betas=(0.9, 0.99))
         sched_D = torch.optim.lr_scheduler.CosineAnnealingLR(opt_D, T_max=args.steps, eta_min=args.eta_min)
         scaler_D = grad_scaler(args.amp and device.type == "cuda")

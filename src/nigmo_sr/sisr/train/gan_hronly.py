@@ -14,7 +14,7 @@ from ...common.log import log
 from ...common.paths import dataset_dirs
 from ...common.train_utils import ModelEMA
 from ...common.visualize import save_lr_aug_batch
-from ...discriminators import PatchDiscriminator
+from ...discriminators import build_discriminator
 from ...losses import CompositeLoss
 from ...metrics import psnr
 from ..archs import make_generator
@@ -63,7 +63,8 @@ def main(argv=None):
 
     # ---------------- models / optim ----------------
     G = make_generator(args).to(device)
-    D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+    D = build_discriminator(getattr(args, "D_type", "patch"), in_ch=3, base=args.D_base,
+                            n_layers=args.D_layers, spectral=True).to(device)
     o = make_gan_optim(G, D, args)
     ema = ModelEMA(G, decay=args.ema_decay) if getattr(args, "ema_decay", 0.0) > 0 else None
 
