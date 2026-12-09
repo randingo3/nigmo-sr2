@@ -42,6 +42,8 @@ def make_generator(args):
             n_feats=args.n_feats,
             n_resblocks=args.n_resblocks,
             k=getattr(args, "kernelsize", 3),
+            global_residual=bool(getattr(args, "global_residual", False)),
+            upsample_act=bool(getattr(args, "upsample_act", False)),
         )
     if arch != "blindsr_unet":
         raise ValueError(f"Unknown arch: {arch}")
@@ -59,6 +61,8 @@ def build_generator(cfg: Dict[str, Any]) -> torch.nn.Module:
             in_ch=cfg.get("in_ch", 3),
             out_ch=cfg.get("out_ch", 3),
             k=cfg.get("k", cfg.get("kernelsize", 3)),
+            global_residual=bool(cfg.get("global_residual", False)),
+            upsample_act=bool(cfg.get("upsample_act", False)),
         )
     if arch == "blindsr_unet":
         return BlindSRUNet(
@@ -113,10 +117,14 @@ def infer_edsr_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
     n_resblocks = (max(body_ids) + 1) if body_ids else 0
 
     # Each x2 stage is one conv in the upsampler (tail.0); x1 has none.
-    n_up = len({int(k.split(".")[2]) for k in sd.keys() if k.startswith("tail.0.") and k.endswith(".weight")})
+    up_idxs = sorted({int(k.split(".")[2]) for k in sd.keys() if k.startswith("tail.0.") and k.endswith(".weight")})
+    n_up = len(up_idxs)
     scale = 2 ** n_up
     k = int(head_w.shape[-1])
-    return dict(arch="edsr", scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, kernelsize=k)
+    cfg = dict(arch="edsr", scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, kernelsize=k)
+    if n_up >= 2 and (up_idxs[1] - up_idxs[0]) == 3:
+        cfg["upsample_act"] = True
+    return cfg
 
 
 def infer_unet_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:

@@ -32,6 +32,8 @@ def add_arch_args(ap, *, arch="edsr", n_resblocks=115, n_feats=64, model_preset=
     g.add_argument("--n_feats", type=int, default=n_feats, help="EDSR only")
     g.add_argument("--n_resblocks", type=int, default=n_resblocks, help="EDSR only")
     g.add_argument("--kernelsize", type=int, default=3, help="EDSR head kernel size")
+    g.add_argument("--global_residual", action="store_true", help="EDSR only: add bicubic skip connection")
+    g.add_argument("--upsample_act", action="store_true", help="EDSR only: ReLU after each PixelShuffle stage")
     g.add_argument("--model_preset", type=str, default=model_preset, choices=["tiny", "small", "large", "xl"],
                    help="BlindSR UNet size preset")
     g.add_argument("--base_ch", type=int, default=0, help="override preset base channels for blindsr_unet")
