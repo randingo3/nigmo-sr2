@@ -37,7 +37,9 @@ def main(argv=None):
         cj_brightness=0.1, cj_contrast=0.1, cj_saturation=0.1, cj_hue=0.02,
         blur_prob=0.0, blur_apply_to="lr_only")
     val_ds = PairedSISRDataset(hr_dir=dirs.val_hr, lr_dir=dirs.val_lr, hr_crop_size=args.hr_crop,
-                               scale=args.scale, crop_mode="center", antialias=True)
+                               scale=args.scale, crop_mode="center", antialias=True,
+                               hflip_prob=0.0, vflip_prob=0.0, rot90_prob=0.0,
+                               color_jitter_prob=0.0, blur_prob=0.0)
     train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,
                           num_workers=args.num_workers, pin_memory=True, drop_last=True)
     val_dl = DataLoader(val_ds, batch_size=8, shuffle=False, num_workers=min(4, args.num_workers), pin_memory=True)

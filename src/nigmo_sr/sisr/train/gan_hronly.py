@@ -58,6 +58,11 @@ def main(argv=None):
             hr_crop_size=args.hr_crop,
             scale=args.scale,
             crop_mode="center",
+            hflip_prob=0.0,
+            vflip_prob=0.0,
+            rot90_prob=0.0,
+            color_jitter_prob=0.0,
+            blur_prob=0.0,
         )
         log(f"[VAL/degraded] using fixed paired valLR dir: {args.val_lr_dir}")
     elif args.val_degrade_prob and args.val_degrade_prob > 0:
