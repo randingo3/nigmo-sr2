@@ -204,7 +204,7 @@ tr:last-child td{border-bottom:0}
 
   <div class="footer-note">
     <span>Branch: <code>restructure</code> · Source of truth updated alongside commits in <code>docs/architecture-roadmap.html</code></span>
-    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>ea604ea</code>)</span>
+    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>989babc</code>)</span>
   </div>
 </div>
 
@@ -325,100 +325,112 @@ const BLOCKS = [
     items: [
       {
         id: "B2-1",
-        status: "todo",
+        status: "done",
         title: "BlindSRUNet: pass dw_kernel_size into AttnBottleneck & BottleneckAttentionBlock",
         arch: ["BlindSRUNet"],
         compat: "ckpt-safe",
+        commit: "f85f38d",
         files: ["src/nigmo_sr/sisr/archs/blindsr_unet/model.py", "src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
-        desc: "Currently kernel_size=5 is hardcoded in both classes, silently ignoring --dw_kernel_size in the bottleneck. Default stays 5 so existing checkpoints remain identical."
+        desc: "Passed dw_kernel_size into AttnBottleneck and BottleneckAttentionBlock instead of hardcoding 5. Default stays 5 so existing checkpoints remain identical."
       },
       {
         id: "B2-2",
-        status: "todo",
+        status: "done",
         title: "BlindSRUNet: guard WindowAttention2D reflect pad on small tiles (<32px LR)",
         arch: ["BlindSRUNet"],
         compat: "ckpt-safe",
+        commit: "f85f38d",
         files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
-        desc: "F.pad(..., mode='reflect') throws RuntimeError when bottleneck h or w < window_size (pad >= size). Fall back to replicate padding when pad_h >= h or pad_w >= w."
+        desc: "Fall back to replicate padding when bottleneck pad_h >= h or pad_w >= w so small inputs (<32px LR) no longer crash F.pad(mode='reflect')."
       },
       {
         id: "B2-3",
-        status: "todo",
+        status: "done",
         title: "BlindSRUNet: use F.scaled_dot_product_attention in WindowAttention2D",
         arch: ["BlindSRUNet"],
         compat: "ckpt-safe",
+        commit: "f85f38d",
         files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
-        desc: "Replace manual q @ k.T + softmax + attn @ v with PyTorch 2.x FlashAttention / memory-efficient SDPA for faster training/inference and lower VRAM with identical weights."
+        desc: "Replaced manual q @ k.T + softmax + attn @ v with PyTorch 2.x F.scaled_dot_product_attention for fused memory-efficient / FlashAttention with identical weights."
       },
       {
         id: "B2-4",
-        status: "todo",
-        title: "BlindSRUNet: fuse LayerNorm2d via F.group_norm(1, ...) (AMP-safe & faster)",
+        status: "done",
+        title: "BlindSRUNet: fuse LayerNorm2d via F.layer_norm (AMP-safe & faster)",
         arch: ["BlindSRUNet"],
         compat: "ckpt-safe",
+        commit: "f85f38d",
         files: ["src/nigmo_sr/sisr/archs/blindsr_unet/layers.py"],
-        desc: "Replace 5 unfused Python ops (which also risk FP16 variance instability under autocast) with fused F.group_norm(x, 1, weight, bias, eps), keeping exact parameter shapes [1, C, 1, 1]."
+        desc: "Replaced 5 unfused Python ops with fused per-pixel F.layer_norm on NHWC view (accumulates stats in fp32 under AMP), keeping exact parameter shapes [1, C, 1, 1]."
       },
       {
         id: "B2-5",
-        status: "todo",
+        status: "done",
         title: "BlindSRUNet: global precomputed cond for tiled inference + feathered tiling",
         arch: ["BlindSRUNet", "Pipeline"],
         compat: "ckpt-safe",
+        commit: "f85f38d",
         files: [
           "src/nigmo_sr/sisr/archs/blindsr_unet/model.py",
           "src/nigmo_sr/sisr/inference/tiling.py"
         ],
-        desc: "Allow forward(x, cond=None) so tiled inference computes DegradationEncoder once on the full image (eliminating per-tile brightness/sharpness shifts), and replace hard-copy tiling with feathered overlap blending + safe small-image padding."
+        desc: "Added optional cond= arg to BlindSRUNet.forward so tiled inference runs DegradationEncoder once on the full image, plus raised-cosine feathered overlap blending and safe replicate edge padding in tiling.py."
       },
       {
         id: "B2-6",
-        status: "todo",
-        title: "BasicVSR++: batch _reconstruct across B*T and optionally chunk SPyNet flow",
+        status: "done",
+        title: "BasicVSR++: batch _reconstruct across B*T and chunk SPyNet flow in eval",
         arch: ["BasicVSR++"],
         compat: "ckpt-safe",
+        commit: "aae0f09",
         files: ["src/nigmo_sr/vsr/archs/basicvsrpp/model.py"],
-        desc: "Replace the Python per-frame loop in _reconstruct with a batched [B*T, ...] pass (faster GPU utilization during training), and chunk SPyNet frame pairs along T during long-clip inference to cap VRAM spikes."
+        desc: "Replaced Python per-frame loop in _reconstruct with batched [B*T, ...] reconstruction (chunked by 8 in eval to cap HR VRAM) and chunked SPyNet pairs by 16 in eval."
       },
       {
         id: "B2-7",
-        status: "todo",
+        status: "done",
         title: "BasicVSR++: validate even deform_groups & wire HR-only / GAN / perceptual training",
         arch: ["BasicVSR++", "Pipeline"],
         compat: "ckpt-safe",
+        commit: "aae0f09",
         files: [
           "src/nigmo_sr/vsr/archs/basicvsrpp/alignment.py",
+          "src/nigmo_sr/vsr/data/hr_only.py",
+          "src/nigmo_sr/vsr/data/__init__.py",
           "src/nigmo_sr/vsr/train/basicvsrpp.py",
           "src/nigmo_sr/vsr/train/args.py"
         ],
-        desc: "Reject odd deform_groups cleanly in SecondOrderDeformableAlignment, and optionally add HR-only video degradation + perceptual/GAN losses to the BasicVSR++ trainer (currently paired Charbonnier only)."
+        desc: "Validated even deform_groups >= 2 in SecondOrderDeformableAlignment; added HROnlyBasicVSRPPClipDataset / ValDataset and opt-in --hr_only, --l_grad/--l_freq/--l_perc, and --adv_weight PatchGAN flags (defaulting to 0 = pure paired Charbonnier)."
       },
       {
         id: "B2-8",
-        status: "todo",
+        status: "done",
         title: "PropVSRNet: stop propagation at center frame c & batch self.feat across B*K",
         arch: ["PropVSRNet"],
         compat: "ckpt-safe",
+        commit: "07fbd26",
         files: ["src/nigmo_sr/vsr/archs/propvsr/model.py"],
-        desc: "PropVSRNet.forward() currently propagates h_fwd and h_bwd through all K frames even though only h_fwd[c] and h_bwd[c] are used (~50% wasted propagation during training). Also batch self.feat across [B*K, 3, H, W] and fix short-clip mirror(i) IndexError in infer_sequence."
+        desc: "Stopped forward/backward propagation at center frame c (~50% less propagation compute in training), batched self.feat across [B*K, 3, H, W], and fixed short-clip mirror(i) IndexError in infer_sequence."
       },
       {
         id: "B2-9",
-        status: "todo",
-        title: "VSRNet: batch self.feat across B*K, fix short-clip mirror(i), clean up align_feats",
+        status: "done",
+        title: "VSRNet: batch self.feat across B*K, fix short-clip mirror(i), clarify align_feats",
         arch: ["VSRNet"],
         compat: "ckpt-safe",
-        files: ["src/nigmo_sr/vsr/archs/vsrnet/model.py"],
-        desc: "Batch per-frame feature extraction in forward(), clamp mirror(i) cleanly for clips shorter than T//2+1, and clarify/deprecate unused align_feats without breaking old checkpoint configs."
+        commit: "07fbd26",
+        files: ["src/nigmo_sr/vsr/archs/vsrnet/model.py", "src/nigmo_sr/vsr/train/args.py"],
+        desc: "Batched per-frame feature extraction in forward(), fixed mirror(i) for clips shorter than T//2+1, and documented align_feats as legacy compatibility-only."
       },
       {
         id: "B2-10",
-        status: "todo",
+        status: "done",
         title: "EDSRLite: optional global bicubic residual skip & nonlinear x4 upsampler",
         arch: ["EDSRLite"],
         compat: "opt-in",
-        files: ["src/nigmo_sr/sisr/archs/edsr.py", "src/nigmo_sr/sisr/archs/factory.py"],
-        desc: "Add opt-in global_residual=True (bicubic base + residual) and upsample_act=True (ReLU between x4 PixelShuffle stages) for new training runs while keeping defaults compatible with existing EDSR checkpoints."
+        commit: "989babc",
+        files: ["src/nigmo_sr/sisr/archs/edsr.py", "src/nigmo_sr/sisr/archs/factory.py", "src/nigmo_sr/sisr/train/args.py"],
+        desc: "Added opt-in --global_residual (bicubic skip) and --upsample_act (ReLU after each PixelShuffle stage, auto-detected for raw x4 state dicts) while keeping defaults False for legacy EDSR checkpoints."
       }
     ]
   },
