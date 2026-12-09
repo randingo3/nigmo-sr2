@@ -31,7 +31,7 @@ def build_gan_parser():
     g = ap.add_argument_group("generator")
     g.add_argument('--n_feats', type=int, default=64)
     g.add_argument('--n_resblocks', type=int, default=115)
-    g.add_argument('--align_feats', type=int, default=64)
+    g.add_argument('--align_feats', type=int, default=64, help='unused; kept for legacy CLI/config compatibility')
     g.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
     g.add_argument('--flow_units', type=str, default=None, choices=['pixels', 'normalized'],
                     help='PropVSR flow coordinate convention (default: pixels for new runs; auto-matched on --resume).')
@@ -196,6 +196,30 @@ def build_basicvsrpp_parser():
     g.add_argument("--amp", action="store_true")
     g.add_argument("--grad_clip", type=float, default=0.0, help="0 disables clipping")
     g.add_argument("--eta_min", type=float, default=1e-7)
+
+    # optional perceptual / GAN objectives (all 0 by default = pure Charbonnier)
+    g = ap.add_argument_group("optional perceptual / GAN losses (0 disables)")
+    g.add_argument("--l_pix", type=float, default=1.0, help="Weight on Charbonnier pixel loss")
+    g.add_argument("--l_grad", type=float, default=0.0)
+    g.add_argument("--l_freq", type=float, default=0.0)
+    g.add_argument("--l_perc", type=float, default=0.0)
+    g.add_argument("--freq_cutoff", type=float, default=0.20)
+    g.add_argument("--adv_weight", type=float, default=0.0, help="> 0 enables spatial PatchGAN discriminator")
+    g.add_argument("--fm_weight", type=float, default=0.0, help="Discriminator feature matching weight (when adv_weight > 0)")
+    g.add_argument("--adv_warmup", type=int, default=3000)
+    g.add_argument("--lr_D", type=float, default=1e-4)
+    g.add_argument("--D_base", type=int, default=64)
+    g.add_argument("--D_layers", type=int, default=4)
+
+    # optional HR-only blind degradation pipeline
+    g = ap.add_argument_group("HR-only training (LR synthesized by vsr/degradation/presets/training.py)")
+    g.add_argument("--hr_only", action="store_true",
+                   help="train from HR/ and valHR/ sequences only; LR comes from video degradation presets")
+    g.add_argument("--lr_degrade_prob", type=float, default=1.0)
+    g.add_argument("--degrade_preset", type=str, default=None)
+    g.add_argument("--degrade_pad_hr", type=int, default=0)
+    g.add_argument("--val_degrade_prob", type=float, default=1.0)
+    g.add_argument("--val_degrade_seed", type=int, default=1234)
 
     # pretrained/resume
     g = ap.add_argument_group("checkpoints")

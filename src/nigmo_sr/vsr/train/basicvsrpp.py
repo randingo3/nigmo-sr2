@@ -1,8 +1,10 @@
-"""BasicVSR++ training (Charbonnier loss, SPyNet warm-up freeze, cosine LR).
+"""BasicVSR++ training (Charbonnier + optional HR-only degradation, perceptual, and PatchGAN).
 
     nigmo-train-vsr basicvsrpp --config configs/vsr/basicvsrpp_x2.yaml --exp_name X --dataset Y
 """
+import contextlib
 import os
+import shutil
 import time
 
 import torch
@@ -13,9 +15,17 @@ from ...common.config import parse_with_config
 from ...common.experiment import start_experiment
 from ...common.paths import dataset_dirs
 from ...common.runtime import grad_scaler
-from ...losses import charbonnier
+from ...common.train_utils import ramp, set_requires_grad
+from ...discriminators import PatchDiscriminator
+from ...losses import CompositeLoss, charbonnier, d_hinge, feature_matching, g_hinge
 from ..archs.basicvsrpp import BasicVSRPP, load_pretrained_flexible
-from ..data import BasicVSRPPClipDataset, BasicVSRPPValDataset
+from ..data import (
+    BasicVSRPPClipDataset,
+    BasicVSRPPValDataset,
+    HROnlyBasicVSRPPClipDataset,
+    HROnlyBasicVSRPPValDataset,
+)
+from ..degradation import load_training_presets, training_presets_path
 from .args import build_basicvsrpp_parser as build_parser
 from .validate import validate_clips
 
@@ -44,6 +54,9 @@ def main(argv=None):
     args = parse_with_config(ap, argv)
     if args.hr_crop % args.scale != 0:
         raise ValueError("--hr_crop must be divisible by --scale")
+    if args.degrade_preset and args.degrade_preset not in load_training_presets():
+        ap.error(f"--degrade_preset {args.degrade_preset!r} is not in vsr/degradation/presets/training.py")
+
     prop_down = 1 if args.propagation_mode == "native" else 4 // args.scale
     lr_crop = args.hr_crop // args.scale
     if lr_crop % prop_down != 0:
@@ -71,19 +84,54 @@ def main(argv=None):
     dirs = dataset_dirs(args.host, args.data_root, args.dataset, args.colab_root)
     train_hr_root, train_lr_root, val_hr_root, val_lr_root = dirs.hr, dirs.lr, dirs.val_hr, dirs.val_lr
 
-    train_ds = BasicVSRPPClipDataset(
-        train_lr_root,
-        train_hr_root,
-        scale=args.scale,
-        hr_crop=args.hr_crop,
-        num_frames=args.T,
-        interval=args.interval,
-        hflip=not args.no_hflip,
-        vflip=not args.no_vflip,
-        transpose=not args.no_transpose,
-        temporal_reverse=not args.no_temporal_reverse,
-    )
-    val_ds = BasicVSRPPValDataset(val_lr_root, val_hr_root, seq_len=args.val_seq_len)
+    val_dl_degraded = None
+    if args.hr_only:
+        train_ds = HROnlyBasicVSRPPClipDataset(
+            train_hr_root,
+            scale=args.scale,
+            hr_crop=args.hr_crop,
+            num_frames=args.T,
+            interval=args.interval,
+            hflip=not args.no_hflip,
+            vflip=not args.no_vflip,
+            transpose=not args.no_transpose,
+            temporal_reverse=not args.no_temporal_reverse,
+            lr_degrade_prob=args.lr_degrade_prob,
+            degrade_pad_hr=args.degrade_pad_hr,
+            preset_name=args.degrade_preset,
+        )
+        val_kw = dict(
+            scale=args.scale,
+            seq_len=args.val_seq_len,
+            val_crop=args.val_crop,
+            seed=args.val_degrade_seed,
+            preset_name=args.degrade_preset,
+            degrade_pad_hr=args.degrade_pad_hr,
+        )
+        val_ds = HROnlyBasicVSRPPValDataset(val_hr_root, degrade=False, **val_kw)
+        if args.val_degrade_prob > 0:
+            val_dl_degraded = DataLoader(
+                HROnlyBasicVSRPPValDataset(val_hr_root, degrade=True, **val_kw),
+                batch_size=1,
+                shuffle=False,
+                num_workers=1,
+                pin_memory=True,
+            )
+    else:
+        train_ds = BasicVSRPPClipDataset(
+            train_lr_root,
+            train_hr_root,
+            scale=args.scale,
+            hr_crop=args.hr_crop,
+            num_frames=args.T,
+            interval=args.interval,
+            hflip=not args.no_hflip,
+            vflip=not args.no_vflip,
+            transpose=not args.no_transpose,
+            temporal_reverse=not args.no_temporal_reverse,
+        )
+        val_ds = BasicVSRPPValDataset(val_lr_root, val_hr_root, seq_len=args.val_seq_len)
+
     train_dl = DataLoader(
         train_ds,
         batch_size=args.batch,
@@ -91,6 +139,7 @@ def main(argv=None):
         num_workers=args.num_workers,
         pin_memory=True,
         drop_last=True,
+        persistent_workers=args.hr_only and args.num_workers > 0,
     )
     val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
@@ -134,6 +183,28 @@ def main(argv=None):
     )
     scaler = grad_scaler(args.amp and device.type == "cuda")
 
+    use_extra_rec = (args.l_grad > 0) or (args.l_freq > 0) or (args.l_perc > 0)
+    extra_rec_loss = (
+        CompositeLoss(
+            l_pix=0.0,
+            l_grad=args.l_grad,
+            l_freq=args.l_freq,
+            l_perc=args.l_perc,
+            freq_cutoff=args.freq_cutoff,
+            variant="vsr",
+        ).to(device)
+        if use_extra_rec
+        else None
+    )
+
+    use_gan = args.adv_weight > 0
+    D = opt_D = sched_D = scaler_D = None
+    if use_gan:
+        D = PatchDiscriminator(in_ch=3, base=args.D_base, n_layers=args.D_layers, spectral=True).to(device)
+        opt_D = torch.optim.AdamW(D.parameters(), lr=args.lr_D, weight_decay=0.0, betas=(0.9, 0.99))
+        sched_D = torch.optim.lr_scheduler.CosineAnnealingLR(opt_D, T_max=args.steps, eta_min=args.eta_min)
+        scaler_D = grad_scaler(args.amp and device.type == "cuda")
+
     start_step = 0
     if args.resume:
         ckpt = torch.load(args.resume, map_location=device)
@@ -154,11 +225,25 @@ def main(argv=None):
             scheduler.load_state_dict(ckpt["scheduler"])
         if "scaler" in ckpt:
             scaler.load_state_dict(ckpt["scaler"])
+        if use_gan and "D" in ckpt:
+            D.load_state_dict(ckpt["D"])
+            if "opt_D" in ckpt:
+                opt_D.load_state_dict(ckpt["opt_D"])
+            if "sched_D" in ckpt:
+                sched_D.load_state_dict(ckpt["sched_D"])
+            if "scaler_D" in ckpt:
+                scaler_D.load_state_dict(ckpt["scaler_D"])
         start_step = int(ckpt.get("step", 0))
         print(f"[resume] step {start_step}")
 
     # Archives an existing run folder only for fresh runs (not --resume).
     ckpt_dir = start_experiment(args, log_name="training_log.txt")
+    if args.hr_only:
+        shutil.copy(training_presets_path(), os.path.join(ckpt_dir, "video_degrade_presets.py"))
+        print(
+            f"[hr-only] preset={args.degrade_preset or 'random per clip'} | "
+            f"degrade p={args.lr_degrade_prob:g} | pad={args.degrade_pad_hr}"
+        )
     print(f"[data] train clips={len(train_ds)} | val sequences={len(val_ds)} | iters/epoch={len(train_dl)}")
     print(f"[model] parameters={sum(p.numel() for p in model.parameters())/1e6:.3f}M | arch={model.arch_config()}")
 
@@ -175,6 +260,8 @@ def main(argv=None):
             print(f"[spynet] step {step}: {'FROZEN' if should_freeze else 'trainable'}")
 
     model.train()
+    if D is not None:
+        D.train()
     train_iter = iter(train_dl)
     epoch = 1
     t0 = time.time()
@@ -191,14 +278,50 @@ def main(argv=None):
         lr = lr.to(device, non_blocking=True)
         hr = hr.to(device, non_blocking=True)
 
-        optimizer.zero_grad(set_to_none=True)
-        if device.type == "cuda":
-            with torch.amp.autocast("cuda", enabled=args.amp):
-                sr = model(lr)
-                loss = charbonnier(sr, hr, eps=args.charb_eps)
-        else:
+        def _amp():
+            return torch.amp.autocast("cuda", enabled=args.amp) if device.type == "cuda" else contextlib.nullcontext()
+
+        with _amp():
             sr = model(lr)
-            loss = charbonnier(sr, hr, eps=args.charb_eps)
+
+        loss_d_val = 0.0
+        if use_gan:
+            sr_flat_det = sr.detach().reshape(-1, *sr.shape[2:])
+            hr_flat = hr.reshape(-1, *hr.shape[2:])
+            set_requires_grad(D, True)
+            opt_D.zero_grad(set_to_none=True)
+            with _amp():
+                real_logits = D(hr_flat)
+                fake_logits = D(sr_flat_det)
+                loss_D = d_hinge(real_logits, fake_logits)
+            scaler_D.scale(loss_D).backward()
+            scaler_D.unscale_(opt_D)
+            if args.grad_clip and args.grad_clip > 0:
+                torch.nn.utils.clip_grad_norm_(D.parameters(), args.grad_clip)
+            scaler_D.step(opt_D)
+            scaler_D.update()
+            sched_D.step()
+            loss_d_val = float(loss_D.item())
+            set_requires_grad(D, False)
+
+        optimizer.zero_grad(set_to_none=True)
+        with _amp():
+            charb_val = charbonnier(sr, hr, eps=args.charb_eps)
+            loss = args.l_pix * charb_val
+            if extra_rec_loss is not None:
+                sr_flat = sr.reshape(-1, *sr.shape[2:])
+                hr_flat = hr.reshape(-1, *hr.shape[2:])
+                loss = loss + extra_rec_loss(sr_flat, hr_flat)
+            if use_gan:
+                sr_flat = sr.reshape(-1, *sr.shape[2:])
+                hr_flat = hr.reshape(-1, *hr.shape[2:])
+                fake_logits, fake_feats = D(sr_flat, return_feats=True)
+                adv_w = ramp(args.adv_weight, step, args.adv_warmup)
+                loss = loss + adv_w * g_hinge(fake_logits)
+                if args.fm_weight > 0:
+                    with torch.no_grad():
+                        _, real_feats = D(hr_flat, return_feats=True)
+                    loss = loss + args.fm_weight * feature_matching(real_feats, fake_feats)
 
         scaler.scale(loss).backward()
         scaler.unscale_(optimizer)
@@ -213,10 +336,12 @@ def main(argv=None):
             lr_main = scheduler.get_last_lr()[0]
             lr_spy = scheduler.get_last_lr()[1]
             iter_in_epoch = ((step - 1) % max(1, len(train_dl))) + 1
+            extra_msg = f" | total {loss.item():.4f}" if (use_extra_rec or use_gan) else ""
+            gan_msg = f" | D {loss_d_val:.4f}" if use_gan else ""
             print(
                 f"[{step:7d}/{args.steps}] | epoch {epoch:04d} "
                 f"({iter_in_epoch:05d}/{len(train_dl):05d}) | "
-                f"charb {loss.item():.6f} | lr {lr_main:.2e} spyLR {lr_spy:.2e} | "
+                f"charb {charb_val.item():.6f}{extra_msg}{gan_msg} | lr {lr_main:.2e} spyLR {lr_spy:.2e} | "
                 f"{dt/args.print_every:.3f}s/it"
             )
             t0 = time.time()
@@ -232,26 +357,44 @@ def main(argv=None):
                 amp=args.amp,
                 scale=args.scale,
                 val_crop=args.val_crop,
-                save_dir=save_dir,
+                save_dir=None if val_dl_degraded is not None else save_dir,
                 step=step,
                 max_save=args.val_max_save,
             )
-            print(f"[VAL] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}")
+            print(f"[VAL{'/clean' if args.hr_only else ''}] step {step} | PSNR {v_psnr:.2f} dB | SSIM {v_ssim:.4f}")
+            if val_dl_degraded is not None:
+                d_psnr, d_ssim = validate_clips(
+                    model,
+                    val_dl_degraded,
+                    device,
+                    amp=args.amp,
+                    scale=args.scale,
+                    val_crop=args.val_crop,
+                    save_dir=save_dir,
+                    step=step,
+                    max_save=args.val_max_save,
+                )
+                print(f"[VAL/degraded] step {step} | PSNR {d_psnr:.2f} dB | SSIM {d_ssim:.4f}")
             ckpt_path = os.path.join(ckpt_dir, f"basicvsrpp_ckpt_step{step:07d}.pt")
-            save_ckpt(
-                {
-                    "G": model.state_dict(),
-                    "optimizer": optimizer.state_dict(),
-                    "scheduler": scheduler.state_dict(),
-                    "scaler": scaler.state_dict(),
-                    "step": step,
-                    "val_psnr": v_psnr,
-                    "val_ssim": v_ssim,
-                    "arch": model.arch_config(),
-                    "args": vars(args),
-                },
-                ckpt_path,
-            )
+            payload = {
+                "G": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "scaler": scaler.state_dict(),
+                "step": step,
+                "val_psnr": v_psnr,
+                "val_ssim": v_ssim,
+                "arch": model.arch_config(),
+                "args": vars(args),
+            }
+            if use_gan:
+                payload.update({
+                    "D": D.state_dict(),
+                    "opt_D": opt_D.state_dict(),
+                    "sched_D": sched_D.state_dict(),
+                    "scaler_D": scaler_D.state_dict(),
+                })
+            save_ckpt(payload, ckpt_path)
 
     save_generator(model, os.path.join(ckpt_dir, "basicvsrpp_G_final.pt"), args=vars(args))
     print("[done] training complete")

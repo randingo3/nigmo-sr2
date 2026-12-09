@@ -179,16 +179,25 @@ class BasicVSRPlusPlusRepo(nn.Module):
         )
         return x.view(n, t, c, size[0], size[1])
 
-    def compute_flow(self, lqs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def compute_flow(self, lqs: torch.Tensor, flow_chunk: int | None = None) -> Tuple[torch.Tensor, torch.Tensor]:
         n, t, c, h, w = lqs.shape
         if t < 2:
             empty = lqs.new_zeros(n, 0, 2, h, w)
             return empty, empty
         lqs_1 = lqs[:, :-1].reshape(-1, c, h, w)
         lqs_2 = lqs[:, 1:].reshape(-1, c, h, w)
-        # backward: align frame t+1 to t. forward: align frame t to t+1.
-        flows_backward = self.spynet(lqs_1, lqs_2).view(n, t - 1, 2, h, w)
-        flows_forward = self.spynet(lqs_2, lqs_1).view(n, t - 1, 2, h, w)
+        # During inference, chunk SPyNet pairs to cap VRAM on long HD clips.
+        total = lqs_1.size(0)
+        chunk = flow_chunk if flow_chunk is not None else (0 if self.training else 16)
+        if chunk and total > chunk:
+            bwd_parts = [self.spynet(lqs_1[i:i + chunk], lqs_2[i:i + chunk]) for i in range(0, total, chunk)]
+            fwd_parts = [self.spynet(lqs_2[i:i + chunk], lqs_1[i:i + chunk]) for i in range(0, total, chunk)]
+            flows_backward = torch.cat(bwd_parts, dim=0).view(n, t - 1, 2, h, w)
+            flows_forward = torch.cat(fwd_parts, dim=0).view(n, t - 1, 2, h, w)
+        else:
+            # backward: align frame t+1 to t. forward: align frame t to t+1.
+            flows_backward = self.spynet(lqs_1, lqs_2).view(n, t - 1, 2, h, w)
+            flows_forward = self.spynet(lqs_2, lqs_1).view(n, t - 1, 2, h, w)
         return flows_forward, flows_backward
 
     def _propagate(
@@ -254,33 +263,57 @@ class BasicVSRPlusPlusRepo(nn.Module):
             out_branch.reverse()
         feats[module_name] = out_branch
 
-    def _reconstruct(self, lqs: torch.Tensor, feats: Dict[str, List[torch.Tensor]]) -> torch.Tensor:
-        outputs: List[torch.Tensor] = []
-        t = lqs.size(1)
-        for i in range(t):
-            hr = torch.cat(
-                [feats["spatial"][i]] + [feats[name][i] for name in self.BRANCHES],
-                dim=1,
+    def _reconstruct_batch(self, hr_in: torch.Tensor, lq_in: torch.Tensor) -> torch.Tensor:
+        hr = self.reconstruction(hr_in)
+        if self.upsample1 is not None:
+            hr = self.lrelu(self.upsample1(hr))
+        if self.upsample2 is not None:
+            hr = self.lrelu(self.upsample2(hr))
+        hr = self.lrelu(self.conv_hr(hr))
+        hr = self.conv_last(hr)
+        if self.scale == 1:
+            base = lq_in
+        else:
+            base = F.interpolate(
+                lq_in,
+                scale_factor=self.scale,
+                mode="bilinear",
+                align_corners=False,
             )
-            hr = self.reconstruction(hr)
-            if self.upsample1 is not None:
-                hr = self.lrelu(self.upsample1(hr))
-            if self.upsample2 is not None:
-                hr = self.lrelu(self.upsample2(hr))
-            hr = self.lrelu(self.conv_hr(hr))
-            hr = self.conv_last(hr)
+        return hr + base
 
-            if self.scale == 1:
-                base = lqs[:, i]
-            else:
-                base = F.interpolate(
-                    lqs[:, i],
-                    scale_factor=self.scale,
-                    mode="bilinear",
-                    align_corners=False,
-                )
-            outputs.append(hr + base)
-        return torch.stack(outputs, dim=1)
+    def _reconstruct(
+        self,
+        lqs: torch.Tensor,
+        feats: Dict[str, List[torch.Tensor]],
+        recon_chunk: int | None = None,
+    ) -> torch.Tensor:
+        n, t, c, h, w = lqs.shape
+        # Batch all T frames during training for GPU occupancy; chunk in eval to cap HR VRAM.
+        chunk = recon_chunk if recon_chunk is not None else (0 if self.training else 8)
+        if not chunk or t <= chunk:
+            hr_in = torch.cat(
+                [torch.stack(feats["spatial"], dim=1)]
+                + [torch.stack(feats[name], dim=1) for name in self.BRANCHES],
+                dim=2,
+            ).reshape(n * t, 5 * self.mid_channels, *feats["spatial"][0].shape[-2:])
+            lq_in = lqs.reshape(n * t, c, h, w)
+            out = self._reconstruct_batch(hr_in, lq_in)
+            return out.view(n, t, c, out.size(-2), out.size(-1))
+
+        outputs: List[torch.Tensor] = []
+        for s in range(0, t, chunk):
+            e = min(t, s + chunk)
+            k = e - s
+            hr_in = torch.cat(
+                [torch.stack(feats["spatial"][s:e], dim=1)]
+                + [torch.stack(feats[name][s:e], dim=1) for name in self.BRANCHES],
+                dim=2,
+            ).reshape(n * k, 5 * self.mid_channels, *feats["spatial"][0].shape[-2:])
+            lq_in = lqs[:, s:e].reshape(n * k, c, h, w)
+            out = self._reconstruct_batch(hr_in, lq_in)
+            outputs.append(out.view(n, k, c, out.size(-2), out.size(-1)))
+        return torch.cat(outputs, dim=1)
 
     def forward(self, lqs: torch.Tensor) -> torch.Tensor:
         """Args: lqs [B,T,3,H,W]. Returns [B,T,3,H*scale,W*scale]."""

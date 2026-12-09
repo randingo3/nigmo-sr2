@@ -34,6 +34,10 @@ class SecondOrderDeformableAlignment(nn.Module):
                 "matching your PyTorch/CUDA version. Original import error: "
                 f"{_DEFORM_IMPORT_ERROR}"
             )
+        if deform_groups < 2 or deform_groups % 2 != 0:
+            raise ValueError(
+                f"deform_groups must be an even integer >= 2 for second-order alignment, got {deform_groups}"
+            )
         if channels % deform_groups != 0:
             raise ValueError(f"channels={channels} must be divisible by deform_groups={deform_groups}")
 

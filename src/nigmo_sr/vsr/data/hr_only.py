@@ -19,6 +19,7 @@ import random
 from typing import List, Optional, Tuple
 
 from PIL import Image
+import torch
 from torch.utils.data import Dataset
 from torchvision.transforms import functional as TF
 from torchvision.transforms.functional import to_tensor
@@ -146,3 +147,146 @@ class HROnlyVSRValDataset(Dataset):
         hr = [f.crop((x, y, x + cw, y + ch)) for f in hr]
         lr = synthesize_lr(hr, s, degrade=self.degrade, seed=self.seed + idx, preset_name=self.preset_name, pad_hr=self.pad)
         return [to_tensor(f) for f in lr], [to_tensor(f) for f in hr], name, list(range(len(hr)))
+
+
+class HROnlyBasicVSRPPClipDataset(Dataset):
+    """HR-only clip dataset for BasicVSR++, returning stacked [T,3,h,w] / [T,3,H,W]."""
+
+    def __init__(
+        self,
+        hr_root: str,
+        *,
+        scale: int = 2,
+        hr_crop: int = 256,
+        num_frames: int = 12,
+        interval: int = 1,
+        hflip: bool = True,
+        vflip: bool = True,
+        transpose: bool = True,
+        temporal_reverse: bool = True,
+        lr_degrade_prob: float = 1.0,
+        degrade_pad_hr: int = 0,
+        preset_name: Optional[str] = None,
+        deterministic_seed: Optional[int] = None,
+    ):
+        super().__init__()
+        if num_frames < 3:
+            raise ValueError("num_frames must be >= 3 for second-order propagation")
+        if hr_crop % scale != 0:
+            raise ValueError(f"hr_crop={hr_crop} must be divisible by scale={scale}")
+        self.scale = int(scale)
+        self.hr_crop = int(hr_crop)
+        self.num_frames = int(num_frames)
+        self.interval = int(interval)
+        self.hflip = bool(hflip)
+        self.vflip = bool(vflip)
+        self.transpose = bool(transpose)
+        self.temporal_reverse = bool(temporal_reverse)
+        self.lr_degrade_prob = float(lr_degrade_prob)
+        self.degrade_pad_hr = int(degrade_pad_hr)
+        self.preset_name = preset_name
+        self.det_seed = deterministic_seed
+
+        span = (self.num_frames - 1) * self.interval + 1
+        self.seqs = _scan(hr_root, span)
+        if not self.seqs:
+            raise FileNotFoundError(f"No HR sequences with >= {span} frames under {hr_root}")
+        self.index = [
+            (si, start)
+            for si, (_, frames) in enumerate(self.seqs)
+            for start in range(len(frames) - span + 1)
+        ]
+
+    def __len__(self) -> int:
+        return len(self.index)
+
+    def __getitem__(self, idx: int):
+        rng = random.Random(self.det_seed + idx) if self.det_seed is not None else random
+        si, start = self.index[idx]
+        name, paths = self.seqs[si]
+        ids = [start + i * self.interval for i in range(self.num_frames)]
+        hr_imgs = [Image.open(paths[i]).convert("RGB") for i in ids]
+
+        w, h = hr_imgs[0].size
+        c = self.hr_crop
+        if w < c or h < c:
+            raise RuntimeError(f"{name}: HR frame {w}x{h} smaller than hr_crop={c}")
+        x, y = rng.randint(0, w - c), rng.randint(0, h - c)
+        hr_imgs = [im.crop((x, y, x + c, y + c)) for im in hr_imgs]
+
+        degrade = rng.random() < self.lr_degrade_prob
+        seed = (self.det_seed + idx) if self.det_seed is not None else None
+        lr_imgs = synthesize_lr(
+            hr_imgs,
+            self.scale,
+            degrade=degrade,
+            seed=seed,
+            preset_name=self.preset_name,
+            pad_hr=self.degrade_pad_hr,
+        )
+
+        lr = torch.stack([to_tensor(im) for im in lr_imgs], dim=0)
+        hr = torch.stack([to_tensor(im) for im in hr_imgs], dim=0)
+        if self.hflip and rng.random() < 0.5:
+            lr, hr = torch.flip(lr, dims=(-1,)), torch.flip(hr, dims=(-1,))
+        if self.vflip and rng.random() < 0.5:
+            lr, hr = torch.flip(lr, dims=(-2,)), torch.flip(hr, dims=(-2,))
+        if self.transpose and rng.random() < 0.5:
+            lr, hr = lr.transpose(-2, -1).contiguous(), hr.transpose(-2, -1).contiguous()
+        if self.temporal_reverse and rng.random() < 0.5:
+            lr, hr = torch.flip(lr, dims=(0,)), torch.flip(hr, dims=(0,))
+        return lr.contiguous(), hr.contiguous(), name, start
+
+
+class HROnlyBasicVSRPPValDataset(Dataset):
+    """Whole HR-only validation sequences returning stacked [T,3,h,w] / [T,3,H,W] for BasicVSR++."""
+
+    def __init__(
+        self,
+        hr_root: str,
+        *,
+        scale: int = 2,
+        seq_len: Optional[int] = None,
+        val_crop: int = 0,
+        degrade: bool = False,
+        seed: int = 1234,
+        preset_name: Optional[str] = None,
+        degrade_pad_hr: int = 0,
+    ):
+        super().__init__()
+        self.scale = int(scale)
+        self.seq_len = seq_len
+        self.val_crop = int(val_crop or 0)
+        self.degrade = bool(degrade)
+        self.seed = int(seed)
+        self.preset_name = preset_name
+        self.pad = int(degrade_pad_hr)
+        self.seqs = _scan(hr_root, 3)
+        if not self.seqs:
+            raise FileNotFoundError(f"No HR sequences with >= 3 frames under {hr_root}")
+
+    def __len__(self) -> int:
+        return len(self.seqs)
+
+    def __getitem__(self, idx: int):
+        name, paths = self.seqs[idx]
+        if self.seq_len is not None:
+            paths = paths[:self.seq_len]
+        hr_imgs = [Image.open(p).convert("RGB") for p in paths]
+        w, h = hr_imgs[0].size
+        s = self.scale
+        cw = min(self.val_crop or w, w) // s * s
+        ch = min(self.val_crop or h, h) // s * s
+        x, y = (w - cw) // 2, (h - ch) // 2
+        hr_imgs = [im.crop((x, y, x + cw, y + ch)) for im in hr_imgs]
+        lr_imgs = synthesize_lr(
+            hr_imgs,
+            s,
+            degrade=self.degrade,
+            seed=self.seed + idx,
+            preset_name=self.preset_name,
+            pad_hr=self.pad,
+        )
+        lr = torch.stack([to_tensor(im) for im in lr_imgs], dim=0)
+        hr = torch.stack([to_tensor(im) for im in hr_imgs], dim=0)
+        return lr, hr, name
