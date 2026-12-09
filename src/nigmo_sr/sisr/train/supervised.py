@@ -80,8 +80,9 @@ def main(argv=None):
 
             opt.zero_grad(set_to_none=True)
             with train_autocast(True):
-                loss = crit(model(lr_img).clamp(0, 1), hr_img)
+                loss = crit(model(lr_img), hr_img)
             scaler.scale(loss).backward()
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             scaler.step(opt)
             scaler.update()

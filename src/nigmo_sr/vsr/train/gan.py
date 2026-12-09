@@ -30,6 +30,69 @@ from .temporal import _apply_generator_freeze_policy, _temporal_disc_batch, _tra
 from .validate import validate
 
 
+def _disc_in_channels(sd):
+    """Return input channel count of a PatchDiscriminator state dict, or None."""
+    if not isinstance(sd, dict):
+        return None
+    for k in ("blocks.0.0.weight_orig", "blocks.0.0.weight"):
+        t = sd.get(k)
+        if isinstance(t, torch.Tensor) and t.ndim == 4:
+            return int(t.shape[1])
+    return None
+
+
+def _load_discriminators_resume(ckpt, D, Dt, opt_D, opt_Dt, sched_D, sched_Dt):
+    """Restore spatial D and temporal Dt states, handling legacy 9-ch 'D' checkpoints."""
+    d_sd = ckpt.get("D")
+    dt_sd = ckpt.get("Dt")
+    if d_sd is not None and dt_sd is None and _disc_in_channels(d_sd) == 9:
+        Dt.load_state_dict(d_sd)
+        if "opt_D" in ckpt:
+            opt_Dt.load_state_dict(ckpt["opt_D"])
+        if "sched_D" in ckpt:
+            sched_Dt.load_state_dict(ckpt["sched_D"])
+        print("[resume] legacy 9-ch 'D' checkpoint mapped to temporal Dt; spatial D initialized fresh.")
+        return
+
+    if d_sd is not None:
+        D.load_state_dict(d_sd)
+        if "opt_D" in ckpt:
+            opt_D.load_state_dict(ckpt["opt_D"])
+        if "sched_D" in ckpt:
+            sched_D.load_state_dict(ckpt["sched_D"])
+    if dt_sd is not None:
+        Dt.load_state_dict(dt_sd)
+        if "opt_Dt" in ckpt:
+            opt_Dt.load_state_dict(ckpt["opt_Dt"])
+        if "sched_Dt" in ckpt:
+            sched_Dt.load_state_dict(ckpt["sched_Dt"])
+
+
+def _load_opt_G_compat(opt_G, opt_sd, n_g_params: int, n_tl_params: int):
+    """Load opt_G state, tolerating legacy checkpoints saved without temp_loss params."""
+    try:
+        opt_G.load_state_dict(opt_sd)
+        return
+    except ValueError:
+        saved_groups = opt_sd.get("param_groups", [])
+        if (
+            len(saved_groups) == 1
+            and len(opt_G.param_groups) == 1
+            and len(saved_groups[0].get("params", [])) == n_g_params
+            and len(opt_G.param_groups[0]["params"]) == n_g_params + n_tl_params
+        ):
+            patched = {
+                "state": dict(opt_sd.get("state", {})),
+                "param_groups": [
+                    {**saved_groups[0], "params": list(saved_groups[0]["params"]) + list(range(n_g_params, n_g_params + n_tl_params))}
+                ],
+            }
+            opt_G.load_state_dict(patched)
+            print("[resume] opt_G predates temp_loss params; restored G optimizer state and initialized temp_loss fresh.")
+            return
+        raise
+
+
 def _save_lr_window(lr_stack, hr_stack, out_dir, step):
     """First sample of a batch: LR frames (top, upscaled) over HR frames (bottom)."""
     import torch.nn.functional as F
@@ -86,7 +149,20 @@ def main(argv=None):
                           persistent_workers=args.hr_only and args.num_workers > 0)
     val_dl = DataLoader(val_ds, batch_size=1, shuffle=False, num_workers=1, pin_memory=True)
 
+    resume_ckpt = None
+    if args.resume and os.path.isfile(args.resume):
+        resume_ckpt = torch.load(args.resume, map_location=device)
+
     if args.temporal_mode == "propagation":
+        if args.flow_units is not None:
+            flow_units = args.flow_units
+        elif resume_ckpt is not None:
+            resume_arch = resume_ckpt.get('arch', {}) if isinstance(resume_ckpt, dict) else {}
+            flow_units = resume_arch.get('flow_units', 'normalized')
+            if 'flow_units' not in resume_arch:
+                print("[resume] legacy PropVSR checkpoint without arch.flow_units; using flow_units='normalized'")
+        else:
+            flow_units = "pixels"
         G = PropVSRNet(
             scale=args.scale,
             n_feats=args.n_feats,
@@ -94,11 +170,12 @@ def main(argv=None):
             T=args.T,
             causal_post=args.causal_post,
             causal_post_blocks=args.causal_post_blocks,
+            flow_units=flow_units,
         ).to(device)
         if args.causal_post:
             print(
                 f"[arch] PropVSR + causal post-trunk refiner | "
-                f"post_blocks={args.causal_post_blocks}"
+                f"post_blocks={args.causal_post_blocks} | flow_units={flow_units}"
             )
     else:
         lr_train_crop = args.hr_crop // args.scale
@@ -138,19 +215,16 @@ def main(argv=None):
 
     # Resume or Pretrain
     start_step = 0
-    if args.resume and os.path.isfile(args.resume):
-        ckpt = torch.load(args.resume, map_location=device)
+    if resume_ckpt is not None:
+        ckpt = resume_ckpt
         G.load_state_dict(ckpt['G'])
-        Dt.load_state_dict(ckpt['Dt'])
-        opt_G.load_state_dict(ckpt['opt_G'])
-        opt_Dt.load_state_dict(ckpt['opt_Dt'])
+        if 'temp_loss' in ckpt:
+            temp_loss.load_state_dict(ckpt['temp_loss'])
+        _load_opt_G_compat(opt_G, ckpt['opt_G'], len(list(G.parameters())), len(list(temp_loss.parameters())))
         sched_G.load_state_dict(ckpt['sched_G'])
-        sched_Dt.load_state_dict(ckpt['sched_Dt'])
+        _load_discriminators_resume(ckpt, D, Dt, opt_D, opt_Dt, sched_D, sched_Dt)
         if 'scaler_G' in ckpt: scaler_G.load_state_dict(ckpt['scaler_G'])
         if 'scaler_D' in ckpt: scaler_D.load_state_dict(ckpt['scaler_D'])
-        if 'D' in ckpt: D.load_state_dict(ckpt['D'])
-        if 'opt_D' in ckpt: opt_D.load_state_dict(ckpt['opt_D'])
-        if 'sched_D' in ckpt: sched_D.load_state_dict(ckpt['sched_D'])
         start_step = int(ckpt.get('step', 0))
         print(f'Resumed @ step {start_step}')
         old_cfg = ckpt.get('train_config', {}) if isinstance(ckpt, dict) else {}
@@ -258,7 +332,7 @@ def main(argv=None):
 
             real_logits, _ = D(hr_center_d, return_feats=True)
             fake_logits, _ = D(sr_center_d.detach(), return_feats=True)
-            loss_D = d_hinge(real_logits.mean(dim=(2,3)), fake_logits.mean(dim=(2,3)))
+            loss_D = d_hinge(real_logits, fake_logits)
 
         scaler_D.scale(loss_D).backward()
         scaler_D.unscale_(opt_D)
@@ -273,7 +347,7 @@ def main(argv=None):
             fake_temp_d = _temporal_disc_batch([x.detach() for x in sr_active_d], args.temporal_disc_mode)
             rlog_t, _ = Dt(real_temp_d, return_feats=True)
             flog_t, _ = Dt(fake_temp_d, return_feats=True)
-            loss_Dt = d_hinge(rlog_t.mean(dim=(2,3)), flog_t.mean(dim=(2,3)))
+            loss_Dt = d_hinge(rlog_t, flog_t)
 
         scaler_D.scale(loss_Dt).backward()
         scaler_D.unscale_(opt_Dt)
@@ -310,7 +384,7 @@ def main(argv=None):
             # Keep the expensive composite reconstruction objective on one
             # representative output, while temporal losses supervise the full
             # active recurrent tail.
-            rec = recon_loss(sr_center.clamp(0,1), hr_center)
+            rec = recon_loss(sr_center, hr_center)
 
             if args.l_temp > 0 and len(sr_active) >= 3:
                 ti = center_i
@@ -334,7 +408,7 @@ def main(argv=None):
             fake_logits, fake_feats = D(sr_center, return_feats=True)
 
             adv_w = ramp(args.adv_weight, step, args.adv_warmup)
-            adv_raw = g_hinge(fake_logits.mean(dim=(2,3)))
+            adv_raw = g_hinge(fake_logits)
             adv = adv_raw * adv_w
             fm = feature_matching(real_feats_g, fake_feats) * args.fm_weight
 
@@ -346,7 +420,7 @@ def main(argv=None):
                 fake_log_t, fake_feat_t = Dt(fake_temp_g, return_feats=True)
 
                 adv_w_t = ramp(args.adv_weight_t, step, args.adv_warmup)
-                adv_t_raw = g_hinge(fake_log_t.mean(dim=(2,3)))
+                adv_t_raw = g_hinge(fake_log_t)
                 adv_t = adv_t_raw * adv_w_t
                 fm_t = feature_matching(real_feat_t, fake_feat_t) * args.fm_weight_t
             else:
@@ -401,6 +475,7 @@ def main(argv=None):
                 'arch': G.arch_config(),
                 'D': D.state_dict(),
                 'Dt': Dt.state_dict(),
+                'temp_loss': temp_loss.state_dict(),
 
                 'opt_G': opt_G.state_dict(),
                 'opt_D': opt_D.state_dict(),

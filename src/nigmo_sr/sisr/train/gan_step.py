@@ -46,6 +46,7 @@ def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weig
 
     o.opt_D.zero_grad(set_to_none=True)
     o.scaler_D.scale(loss_D).backward()
+    o.scaler_D.unscale_(o.opt_D)
     torch.nn.utils.clip_grad_norm_(D.parameters(), max_norm=1.0)
     o.scaler_D.step(o.opt_D)
     o.scaler_D.update()
@@ -54,7 +55,7 @@ def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weig
     # 2) Update G (rec + adv + FM)
     with train_autocast(True):
         fake = G(lr_img)  # forward again after D step
-        loss_rec = rec_loss(fake.clamp(0, 1), hr_img)  # clamp only for rec terms
+        loss_rec = rec_loss(fake, hr_img)
         fake_logits, fake_feats = D(fake, return_feats=True)
         loss_adv = g_hinge(fake_logits)
         # Feature matching (recompute real feats under current D)
@@ -65,6 +66,7 @@ def gan_step(G, D, lr_img, hr_img, rec_loss, o: GANOptim, step: int, *, adv_weig
 
     o.opt_G.zero_grad(set_to_none=True)
     o.scaler_G.scale(loss_G).backward()
+    o.scaler_G.unscale_(o.opt_G)
     torch.nn.utils.clip_grad_norm_(G.parameters(), max_norm=1.0)
     o.scaler_G.step(o.opt_G)
     o.scaler_G.update()

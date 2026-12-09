@@ -33,6 +33,8 @@ def build_gan_parser():
     g.add_argument('--n_resblocks', type=int, default=115)
     g.add_argument('--align_feats', type=int, default=64)
     g.add_argument('--temporal_mode', type=str, default='offset_attn', choices=['offset_attn','stack_only','propagation'])
+    g.add_argument('--flow_units', type=str, default=None, choices=['pixels', 'normalized'],
+                    help='PropVSR flow coordinate convention (default: pixels for new runs; auto-matched on --resume).')
     g.add_argument('--causal_post', action='store_true',
                     help='Enable causal recurrent post-trunk temporal refinement (PropVSR only).')
     g.add_argument('--causal_post_blocks', type=int, default=3,

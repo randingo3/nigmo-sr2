@@ -87,15 +87,26 @@ def load_pretrained_G_flex(G, path, device):
 
 def load_pretrained_discriminators(D, Dt, path, device):
     obj = torch.load(path, map_location=device)
+    d_sd = _strip_module(obj["D"]) if isinstance(obj, dict) and isinstance(obj.get("D"), dict) else None
+    dt_sd = _strip_module(obj["Dt"]) if isinstance(obj, dict) and isinstance(obj.get("Dt"), dict) else None
 
-    if isinstance(obj, dict) and isinstance(obj.get("D"), dict):
-        inc = D.load_state_dict(_strip_module(obj["D"]), strict=False)
+    # Legacy single-discriminator VSR checkpoints stored the 9-ch temporal D under 'D'.
+    if d_sd is not None and dt_sd is None:
+        w = d_sd.get("blocks.0.0.weight_orig")
+        if w is None:
+            w = d_sd.get("blocks.0.0.weight")
+        if isinstance(w, torch.Tensor) and w.ndim == 4 and w.shape[1] == 9:
+            dt_sd, d_sd = d_sd, None
+            print("[pretrained] legacy 9-ch 'D' checkpoint routed to temporal Dt.")
+
+    if d_sd is not None:
+        inc = D.load_state_dict(d_sd, strict=False)
         print(f"[pretrained][D] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
     else:
         print("[pretrained][D] no 'D' found; skipped.")
 
-    if isinstance(obj, dict) and isinstance(obj.get("Dt"), dict):
-        inc = Dt.load_state_dict(_strip_module(obj["Dt"]), strict=False)
+    if dt_sd is not None:
+        inc = Dt.load_state_dict(dt_sd, strict=False)
         print(f"[pretrained][Dt] loaded: missing={len(inc.missing_keys)} unexpected={len(inc.unexpected_keys)}")
     else:
         print("[pretrained][Dt] no 'Dt' found; skipped.")
