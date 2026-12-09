@@ -13,6 +13,7 @@ import torch
 from ...common.checkpoint import arch_from_checkpoint, extract_generator_state
 from .blindsr_unet import PRESETS, BlindSRUNet
 from .edsr import EDSRLite
+from .plksr import PLKSR, PLKSR_PRESETS
 
 _UNET_INT_OVERRIDES = ("base_ch", "bottleneck_depth", "cond_dim", "attn_heads", "attn_window", "attn_every")
 _UNET_SEQ_OVERRIDES = ("enc_depths", "dec_depths", "ch_mults")
@@ -36,8 +37,28 @@ def unet_config_from_args(args) -> Dict[str, Any]:
     return cfg
 
 
+def plksr_config_from_args(args) -> Dict[str, Any]:
+    """PLKSR preset values, overridden by any non-zero CLI value."""
+    preset = getattr(args, "model_preset", "large")
+    cfg = dict(PLKSR_PRESETS.get(preset, PLKSR_PRESETS["large"]))
+    if getattr(args, "plk_dim", 0):
+        cfg["dim"] = int(args.plk_dim)
+    if getattr(args, "plk_n_blocks", 0):
+        cfg["n_blocks"] = int(args.plk_n_blocks)
+    if getattr(args, "plk_kernel_size", 0):
+        cfg["kernel_size"] = int(args.plk_kernel_size)
+    if getattr(args, "plk_split_ratio", 0.0):
+        cfg["split_ratio"] = float(args.plk_split_ratio)
+    if getattr(args, "plk_ccm_ratio", 0.0):
+        cfg["ccm_ratio"] = float(args.plk_ccm_ratio)
+    if getattr(args, "plk_no_ea", False):
+        cfg["use_ea"] = False
+    cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
+    return cfg
+
+
 def make_generator(args):
-    """Generator for ``--arch edsr|blindsr_unet`` (+ the matching size flags)."""
+    """Generator for ``--arch edsr|blindsr_unet|plksr`` (+ the matching size flags)."""
     arch = getattr(args, "arch", "edsr")
     if arch == "edsr":
         return EDSRLite(
@@ -48,6 +69,8 @@ def make_generator(args):
             global_residual=bool(getattr(args, "global_residual", False)),
             upsample_act=bool(getattr(args, "upsample_act", False)),
         )
+    if arch == "plksr":
+        return PLKSR(scale=args.scale, in_ch=3, out_ch=3, **plksr_config_from_args(args))
     if arch != "blindsr_unet":
         raise ValueError(f"Unknown arch: {arch}")
     return BlindSRUNet(scale=args.scale, in_ch=3, out_ch=3, **unet_config_from_args(args))
@@ -87,6 +110,19 @@ def build_generator(cfg: Dict[str, Any]) -> torch.nn.Module:
             upsample_mode=cfg["upsample_mode"],
             use_rpb=bool(cfg.get("use_rpb", False)),
             use_shifted_window=bool(cfg.get("use_shifted_window", False)),
+        )
+    if arch == "plksr":
+        return PLKSR(
+            scale=cfg["scale"],
+            in_ch=cfg.get("in_ch", 3),
+            out_ch=cfg.get("out_ch", 3),
+            dim=cfg["dim"],
+            n_blocks=cfg["n_blocks"],
+            kernel_size=cfg["kernel_size"],
+            split_ratio=cfg["split_ratio"],
+            ccm_ratio=cfg.get("ccm_ratio", 2.0),
+            use_ea=bool(cfg.get("use_ea", True)),
+            global_residual=bool(cfg.get("global_residual", True)),
         )
     raise ValueError(f"Unknown SISR arch: {arch!r}")
 
@@ -223,7 +259,46 @@ def infer_unet_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
     return cfg
 
 
+def infer_plksr_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
+    head_w = sd["head.weight"]
+    dim = int(head_w.shape[0])
+    in_ch = int(head_w.shape[1])
+    block_ids = {
+        int(k.split(".")[1])
+        for k in sd.keys()
+        if k.startswith("blocks.") and len(k.split(".")) > 2 and k.split(".")[1].isdigit()
+    }
+    n_blocks = (max(block_ids) + 1) if block_ids else 0
+    lk_w = sd["blocks.0.lk.conv.weight"]
+    split_dim = int(lk_w.shape[0])
+    kernel_size = int(lk_w.shape[-1])
+    ccm_hidden = int(sd["blocks.0.channel_mixer.conv1.weight"].shape[0])
+    use_ea = "blocks.0.attn.f.weight" in sd
+    if "to_img.0.weight" in sd:
+        out_sq = int(sd["to_img.0.weight"].shape[0])
+        out_ch = in_ch
+        scale = int(round((out_sq / max(1, out_ch)) ** 0.5))
+    else:
+        out_ch = int(sd["to_img.weight"].shape[0])
+        scale = 1
+    return dict(
+        arch="plksr",
+        scale=scale,
+        in_ch=in_ch,
+        out_ch=out_ch,
+        dim=dim,
+        n_blocks=n_blocks,
+        kernel_size=kernel_size,
+        split_ratio=float(split_dim) / float(dim),
+        ccm_ratio=float(ccm_hidden) / float(dim),
+        use_ea=use_ea,
+        global_residual=True,
+    )
+
+
 def infer_arch_and_config(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
+    if any(k.startswith("blocks.") and ".lk.conv.weight" in k for k in sd.keys()):
+        return infer_plksr_from_state(sd)
     if any(k.startswith("deg_encoder.") for k in sd.keys()) or "stem.0.weight" in sd:
         return infer_unet_from_state(sd)
     return infer_edsr_from_state(sd)

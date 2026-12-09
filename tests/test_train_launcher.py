@@ -36,6 +36,7 @@ def test_shipped_configs_are_offered_to_their_trainer():
         "configs/sisr/edsr_gan_paired.yaml": "sisr-gan",
         "configs/sisr/blindsr_unet_hronly.yaml": "sisr-gan-hronly",
         "configs/sisr/blindsr_unet_v2_large_augtest4.yaml": "sisr-gan-hronly",
+        "configs/sisr/plksr_xl_augtest4.yaml": "sisr-gan-hronly",
         "configs/vsr/vsrnet_offset_attn_gan.yaml": "vsr-gan",
         "configs/vsr/propvsr_causal_gan.yaml": "vsr-gan",
         "configs/vsr/propvsr_hronly_gan.yaml": "vsr-gan",

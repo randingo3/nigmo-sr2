@@ -13,6 +13,9 @@ def load_generator(ckpt_path: str, device: str, force_arch: str = "auto"):
     if arch == "edsr":
         print(f"Loaded EDSR | scale x{scale}, feats {cfg['n_feats']}, resblocks {cfg['n_resblocks']}, "
               f"k {cfg.get('k', cfg.get('kernelsize'))}")
+    elif arch == "plksr":
+        print(f"Loaded PLKSR | scale x{scale}, dim {cfg['dim']}, blocks {cfg['n_blocks']}, "
+              f"k {cfg['kernel_size']}, split {cfg['split_ratio']}, ea {cfg.get('use_ea', True)}")
     else:
         preset = f"preset {cfg['model_preset']}, " if "model_preset" in cfg else ""
         print(f"Loaded BlindSRUNet | scale x{scale}, {preset}"

@@ -594,12 +594,20 @@ const BLOCKS = [
     items: [
       {
         id: "B5-1",
-        status: "proposal",
-        title: "Fast / Real-Time SISR: SPAN or PLKSR",
+        status: "done",
+        title: "Fast / Full-Res Blind SISR: PLKSR (Partial Large Kernel SR)",
         arch: ["Pipeline"],
         compat: "new-arch",
-        files: ["src/nigmo_sr/sisr/archs/"],
-        desc: "NTIRE-winning lightweight CNNs; dramatically faster than BlindSRUNet and much stronger than EDSRLite at similar parameter budgets, with zero window/tiling artifacts—ideal for anime & fast frame-by-frame upscaling."
+        files: [
+          "src/nigmo_sr/sisr/archs/plksr/",
+          "src/nigmo_sr/sisr/archs/factory.py",
+          "src/nigmo_sr/sisr/train/args.py",
+          "src/nigmo_sr/sisr/inference/loader.py",
+          "src/nigmo_sr/sisr/inference/cli.py",
+          "configs/sisr/plksr_xl_augtest4.yaml",
+          "tests/test_plksr.py"
+        ],
+        desc: "Implemented PLKSR (ECCV 2024): full-LR-resolution residual trunk with DCM (3x3->GELU->1x1), dense KxK partial large-kernel convolutions, Element-wise Attention (EA), LayerScale residual gating, bicubic global residual, ICNR PixelShuffle, 4 presets (tiny/small/large/xl), checkpoint metadata & raw state-dict auto-detection, and augtest4 benchmark config."
       },
       {
         id: "B5-2",
