@@ -30,7 +30,7 @@ _TRUNK_RE = re.compile(r"^trunk\.(\d+)\.")
 def detect_arch(sd: Dict[str, torch.Tensor]) -> str:
     if any(k.startswith("spynet.") for k in sd):
         return "basicvsrpp"
-    if any(k.startswith("flow.net.") for k in sd):
+    if any(k.startswith(("flow.net.", "flow.levels.")) for k in sd):
         return "propvsr"
     if "feat.0.weight" in sd:
         return "vsrnet"
@@ -69,10 +69,19 @@ def infer_config_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
         cfg["causal_post"] = any(k.startswith("post_refine.") for k in sd)
         if cfg["causal_post"]:
             cfg["causal_post_blocks"] = _max_index(sd, "post_refine.body.", 2)
-        # Checkpoints without arch.flow_units predate pixel-space LRFlow.
-        cfg["flow_units"] = "normalized"
+            in_w = sd.get("post_refine.in_conv.weight")
+            if isinstance(in_w, torch.Tensor) and int(in_w.shape[1]) == n_feats * 3 + 1:
+                cfg["causal_occlusion"] = True
+        if any(k.startswith("flow.levels.") for k in sd):
+            cfg["flow_type"] = "pyramid"
+            cfg["flow_units"] = "pixels"
+        else:
+            # Checkpoints without arch.flow_units predate pixel-space LRFlow.
+            cfg["flow_units"] = "normalized"
     else:
         cfg["temporal_mode"] = "offset_attn" if any(k.startswith("align.") for k in sd) else "stack_only"
+        if any(k.startswith("align.levels.") for k in sd):
+            cfg["align_type"] = "pyramid"
         if cfg["temporal_mode"] == "stack_only" and "reduce.weight" in sd:
             cfg["T"] = int(sd["reduce.weight"].shape[1]) // n_feats
     return cfg
@@ -113,7 +122,7 @@ def resolve_config(obj, sd=None, overrides: Optional[Dict[str, Any]] = None,
     cfg.update({k: v for k, v in (fallbacks or {}).items() if v is not None})
     cfg.update(_from_train_config(obj, name))
     cfg.update(infer_config_from_state(sd) if not meta else {})
-    if name == "propvsr" and "flow_units" not in meta:
+    if name == "propvsr" and "flow_units" not in meta and cfg.get("flow_type", "simple") != "pyramid":
         # Preserve legacy normalized flow convention for pre-fix checkpoints that
         # carry arch metadata but predate the flow_units field.
         cfg["flow_units"] = "normalized"

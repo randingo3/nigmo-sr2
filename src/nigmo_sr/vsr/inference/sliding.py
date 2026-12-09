@@ -66,24 +66,30 @@ def stream_sequence_SR_fast(model, frames_cpu: List[torch.Tensor], device, T: in
                 bwd_flows.append(model.flow(gf[i + 1], gf[i]))
 
     for t in range(len(frames_cpu)):
+        gf_list = list(gpu_frames)
+        center_lr = gf_list[r]
         with _autocast_ctx(device, precision):
             if is_prop:
                 post_flow = None
+                prev_lr_for_post = None
                 if is_causal_post and post_state is not None:
                     if t == 0 and external_prev_lr_gpu is not None:
-                        post_flow = model.flow(external_prev_lr_gpu, list(gpu_frames)[r])
+                        prev_lr_for_post = external_prev_lr_gpu
+                        post_flow = model.flow(external_prev_lr_gpu, center_lr)
                     else:
                         # Pair (c-1 -> c) is previous output center -> current center.
+                        prev_lr_for_post = gf_list[r - 1]
                         post_flow = list(fwd_flows)[r - 1]
 
                 sr, new_post_state = model.forward_from_cached(
                     list(feats), list(fwd_flows), list(bwd_flows), base_grid,
                     prev_post_feat=post_state, post_flow=post_flow,
+                    prev_lr=prev_lr_for_post, center_lr=center_lr,
                 )
                 if is_causal_post:
                     post_state = new_post_state
             else:
-                sr = model.forward_from_feats(list(feats))
+                sr = model.forward_from_feats(list(feats), center_lr=center_lr)
 
         out_list.append(sr.detach().cpu())
 

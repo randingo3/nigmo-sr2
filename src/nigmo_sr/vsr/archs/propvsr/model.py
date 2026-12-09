@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from ....common.blocks import ResBlock, Upsampler, default_conv
 from ....common.flow import flow_warp, make_base_grid, warp_with_flow
-from .lr_flow import LRFlow
+from .lr_flow import LRFlow, PyramidLRFlow
 from .refiner import CausalPostTrunkRefiner
 
 
@@ -23,19 +23,36 @@ class PropVSRNet(nn.Module):
     untouched when ``causal_post=False``.
     """
     def __init__(self, scale=2, n_feats=64, n_resblocks=40, T=5, prop_blocks=2,
-                 causal_post=False, causal_post_blocks=3, flow_units="pixels"):
+                 causal_post=False, causal_post_blocks=3, flow_units="pixels",
+                 flow_type="simple", global_residual=False, causal_occlusion=False,
+                 scene_cut_thresh=None):
         super().__init__()
         assert T % 2 == 1
         if flow_units not in ("pixels", "normalized"):
             raise ValueError(f"flow_units must be 'pixels' or 'normalized', got {flow_units!r}")
+        if flow_type not in ("simple", "pyramid"):
+            raise ValueError(f"flow_type must be 'simple' or 'pyramid', got {flow_type!r}")
+        if flow_type == "pyramid" and flow_units != "pixels":
+            flow_units = "pixels"
         self.scale = scale
         self.T = T
         self.causal_post = bool(causal_post)
         self.causal_post_blocks = int(causal_post_blocks)
         self.flow_units = str(flow_units)
-        self._arch = dict(name="propvsr", scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T,
-                          prop_blocks=prop_blocks, causal_post=self.causal_post,
-                          causal_post_blocks=self.causal_post_blocks, flow_units=self.flow_units)
+        self.flow_type = str(flow_type)
+        self.global_residual = bool(global_residual)
+        self.causal_occlusion = bool(causal_occlusion)
+        if scene_cut_thresh is None:
+            self.scene_cut_thresh = 0.35 if self.causal_occlusion else 0.0
+        else:
+            self.scene_cut_thresh = float(scene_cut_thresh)
+        self._arch = dict(
+            name="propvsr", scale=scale, n_feats=n_feats, n_resblocks=n_resblocks, T=T,
+            prop_blocks=prop_blocks, causal_post=self.causal_post,
+            causal_post_blocks=self.causal_post_blocks, flow_units=self.flow_units,
+            flow_type=self.flow_type, global_residual=self.global_residual,
+            causal_occlusion=self.causal_occlusion,
+        )
 
         # keep these names to allow partial checkpoint reuse
         self.feat = nn.Sequential(default_conv(3, n_feats, 3), *[ResBlock(n_feats) for _ in range(8)])
@@ -44,7 +61,10 @@ class PropVSRNet(nn.Module):
         self.tail = default_conv(n_feats, 3, 3)
 
         # propagation-specific bits
-        self.flow = LRFlow(ch=3, flow_units=self.flow_units)
+        if self.flow_type == "pyramid":
+            self.flow = PyramidLRFlow(ch=3)
+        else:
+            self.flow = LRFlow(ch=3, flow_units=self.flow_units)
 
         def make_fuser(in_ch):
             layers = [default_conv(in_ch, n_feats, 3), nn.ReLU(inplace=True)]
@@ -57,7 +77,11 @@ class PropVSRNet(nn.Module):
         self.fuse_center = make_fuser(n_feats * 3)  # [feat_c, h_fwd_c, h_bwd_c]
 
         self.post_refine = (
-            CausalPostTrunkRefiner(n_feats=n_feats, n_blocks=self.causal_post_blocks)
+            CausalPostTrunkRefiner(
+                n_feats=n_feats,
+                n_blocks=self.causal_post_blocks,
+                occlusion_aware=self.causal_occlusion,
+            )
             if self.causal_post else None
         )
 
@@ -83,8 +107,33 @@ class PropVSRNet(nn.Module):
             return flow_warp(feat, flow, padding_mode='border', align_corners=True, base_grid=base_grid)
         return warp_with_flow(feat, flow, base_grid)
 
+    def _add_global_residual(self, out, center_lr):
+        if not self.global_residual or center_lr is None:
+            return out
+        if self.scale == 1:
+            base = center_lr
+        else:
+            base = F.interpolate(center_lr, size=out.shape[-2:], mode='bicubic', align_corners=False)
+        return out + base.to(dtype=out.dtype)
+
+    def _compute_warp_confidence(self, prev_lr, curr_lr, flow_prev_to_cur, out_size):
+        """Soft warp confidence in [0, 1] with optional hard scene-cut reset."""
+        if prev_lr is None or curr_lr is None:
+            return None
+        if not self.causal_occlusion and self.scene_cut_thresh <= 0.0:
+            return None
+        prev_w = self._warp_feat(prev_lr, flow_prev_to_cur)
+        rgb_err = (prev_w - curr_lr).abs().mean(dim=1, keepdim=True)
+        conf_lr = torch.exp(-10.0 * rgb_err).detach() if self.causal_occlusion else torch.ones_like(rgb_err)
+        if self.scene_cut_thresh > 0.0:
+            cut = rgb_err.mean(dim=(1, 2, 3), keepdim=True) > self.scene_cut_thresh
+            conf_lr = conf_lr.masked_fill(cut, 0.0)
+        if conf_lr.shape[-2:] != out_size:
+            return F.interpolate(conf_lr, size=out_size, mode='bilinear', align_corners=False)
+        return conf_lr
+
     def apply_causal_post(self, current_feat, prev_post_feat=None, flow_prev_to_cur=None,
-                          base_grid=None):
+                          base_grid=None, prev_lr=None, curr_lr=None):
         """Apply one causal post-trunk recurrence step.
 
         Returns ``(refined_feature, gate)``.  With no previous state, or when the
@@ -109,7 +158,8 @@ class PropVSRNet(nn.Module):
         if base_grid is None or base_grid.shape[1:3] != current_feat.shape[-2:]:
             base_grid = make_base_grid(current_feat)
         prev_warped = self._warp_feat(prev_post_feat, flow_hr, base_grid)
-        return self.post_refine(current_feat, prev_warped)
+        conf_hr = self._compute_warp_confidence(prev_lr, curr_lr, flow_prev_to_cur, current_feat.shape[-2:])
+        return self.post_refine(current_feat, prev_warped, confidence=conf_hr)
 
     def forward(self, lr_stack: list, return_aux: bool = False,
                 prev_post_feat=None, prev_lr=None, return_state: bool = False):
@@ -167,10 +217,11 @@ class PropVSRNet(nn.Module):
             else:
                 post_flow = self.flow(prev_lr, lr_stack[c])
             refined_feat, post_gate = self.apply_causal_post(
-                recon_feat, prev_post_feat=prev_post_feat, flow_prev_to_cur=post_flow
+                recon_feat, prev_post_feat=prev_post_feat, flow_prev_to_cur=post_flow,
+                prev_lr=prev_lr, curr_lr=lr_stack[c],
             )
 
-        out = self.tail(refined_feat)
+        out = self._add_global_residual(self.tail(refined_feat), lr_stack[c])
 
         if return_aux:
             aux["fwd_flows"] = fwd_flows
@@ -188,7 +239,8 @@ class PropVSRNet(nn.Module):
 
     def forward_from_cached(self, feats: List[torch.Tensor], fwd_flows: List[torch.Tensor],
                             bwd_flows: List[torch.Tensor], base_grid: torch.Tensor,
-                            prev_post_feat=None, post_flow=None):
+                            prev_post_feat=None, post_flow=None,
+                            prev_lr=None, center_lr=None):
         """Center reconstruction from cached features/flows/grid (streaming inference).
 
         ``fwd_flows[i]`` / ``bwd_flows[i]`` are the flows between window frames
@@ -224,11 +276,13 @@ class PropVSRNet(nn.Module):
         if self.causal_post:
             refined_feat, _ = self.apply_causal_post(
                 recon_feat, prev_post_feat=prev_post_feat, flow_prev_to_cur=post_flow,
+                prev_lr=prev_lr, curr_lr=center_lr,
             )
             post_state = refined_feat
         else:
             refined_feat = recon_feat
-        return self.tail(refined_feat), post_state
+        out = self._add_global_residual(self.tail(refined_feat), center_lr)
+        return out, post_state
 
     @torch.no_grad()
     def infer_sequence(self, lr_seq: List[torch.Tensor], T=5):
