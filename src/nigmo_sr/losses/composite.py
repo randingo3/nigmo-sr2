@@ -24,7 +24,7 @@ class CompositeLoss(nn.Module):
     """
 
     def __init__(self, l_pix=1.0, l_grad=0.0, l_freq=0.0, l_perc=0.0, pixel_mode="l1",
-                 freq_cutoff=None, variant="sisr", perceptual_pretrained=True):
+                 freq_cutoff=None, variant="sisr", perceptual_pretrained=True, perceptual_variant=None):
         super().__init__()
         cfg = _VARIANTS[variant]
         self.variant = variant
@@ -36,7 +36,8 @@ class CompositeLoss(nn.Module):
         self.grad = GradientLoss("l1", variant=cfg["gradient"])
         cutoff = cfg["cutoff"] if freq_cutoff is None else freq_cutoff
         self.freq = FrequencyLoss(cutoff, "l1", variant=cfg["frequency"])
-        self.perc = PerceptualLoss(cfg["perceptual"], pretrained=perceptual_pretrained) if l_perc > 0 else None
+        perc_var = perceptual_variant if perceptual_variant is not None else cfg["perceptual"]
+        self.perc = PerceptualLoss(perc_var, pretrained=perceptual_pretrained) if l_perc > 0 else None
 
     def forward(self, pred, target):
         loss = 0.0
