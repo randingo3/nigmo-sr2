@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nigmo-sr Architecture &amp; Bugfix Checklist</title>
+<style>
+:root{
+  --bg:#f7f7f5; --panel:#ffffff; --panel-2:#f1f1ee; --ink:#1d1f23; --muted:#646a73; --faint:#9aa0a8;
+  --line:#e2e2dd; --hover:#efefe9; --focus:#2f6feb; --code-bg:#f2f1ec;
+  --done:#1a7f37; --done-bg:#dcf5e3;
+  --todo:#0b62c4; --todo-bg:#ddeafc;
+  --wip:#8a5a00; --wip-bg:#fbefcf;
+  --prop:#7a45d6; --prop-bg:#ece3fb;
+  --compat:#1a7f37; --compat-bg:#eaf7ee;
+  --optin:#b84300; --optin-bg:#fde5d4;
+  --newarch:#7a45d6; --newarch-bg:#f1ebfc;
+  --crit:#c4232d; --crit-bg:#fbdfe1;
+  --bar-bg:#e6e6e0;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#121417; --panel:#1a1d21; --panel-2:#20242a; --ink:#e6e8eb; --muted:#9aa3ad; --faint:#6b737d;
+    --line:#2b3037; --hover:#242931; --focus:#6aa1ff; --code-bg:#22262c;
+    --done:#4cc46a; --done-bg:#163322;
+    --todo:#6aaeff; --todo-bg:#172a42;
+    --wip:#e0b04a; --wip-bg:#3a2e12;
+    --prop:#b892ff; --prop-bg:#2a2042;
+    --compat:#5bd078; --compat-bg:#163021;
+    --optin:#ff9a5a; --optin-bg:#3e2416;
+    --newarch:#c5a6ff; --newarch-bg:#281f3d;
+    --crit:#ff6b70; --crit-bg:#3f1a1d;
+    --bar-bg:#262b33;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#121417; --panel:#1a1d21; --panel-2:#20242a; --ink:#e6e8eb; --muted:#9aa3ad; --faint:#6b737d;
+  --line:#2b3037; --hover:#242931; --focus:#6aa1ff; --code-bg:#22262c;
+  --done:#4cc46a; --done-bg:#163322;
+  --todo:#6aaeff; --todo-bg:#172a42;
+  --wip:#e0b04a; --wip-bg:#3a2e12;
+  --prop:#b892ff; --prop-bg:#2a2042;
+  --compat:#5bd078; --compat-bg:#163021;
+  --optin:#ff9a5a; --optin-bg:#3e2416;
+  --newarch:#c5a6ff; --newarch-bg:#281f3d;
+  --crit:#ff6b70; --crit-bg:#3f1a1d;
+  --bar-bg:#262b33;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+code,.mono{font-family:ui-monospace,"Cascadia Code","SF Mono",Consolas,monospace}
+code{background:var(--code-bg);padding:1px 5px;border-radius:4px;font-size:.88em}
+.wrap{max-width:1280px;margin:0 auto;padding:28px 24px 72px}
+
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px}
+header h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em}
+header p.lede{margin:0;color:var(--muted);max-width:860px}
+.head-actions{display:flex;gap:8px;align-items:center}
+
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:18px 0 10px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px}
+.stat b{font-size:20px;display:block;line-height:1.2}
+.stat span{font-size:12.5px;color:var(--muted)}
+.stat.is-done b{color:var(--done)}
+.stat.is-todo b{color:var(--todo)}
+.stat.is-prop b{color:var(--prop)}
+
+.progress-wrap{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-bottom:14px}
+.progress-top{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-bottom:6px}
+.progress-bar{height:8px;border-radius:99px;background:var(--bar-bg);overflow:hidden}
+.progress-fill{height:100%;background:var(--done);transition:width .25s ease}
+
+.toolbar{position:sticky;top:0;z-index:10;background:var(--bg);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);margin-bottom:18px}
+.toolbar input{flex:1 1 220px;min-width:180px;font:inherit;font-size:14px;padding:7px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.toolbar input:focus{outline:2px solid var(--focus);outline-offset:-1px}
+.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chip,.btn{font:inherit;font-size:13px;padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;user-select:none}
+.chip:hover,.btn:hover{background:var(--hover)}
+.chip.active{background:var(--focus);border-color:var(--focus);color:#fff}
+
+.block{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
+.block-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:13px 16px;background:var(--panel-2);border-bottom:1px solid var(--line);cursor:pointer;user-select:none}
+.block-head:hover{background:var(--hover)}
+.block-title{display:flex;align-items:center;gap:10px;min-width:0}
+.block-title .caret{color:var(--faint);font-size:11px;transition:transform .12s;display:inline-block;width:12px}
+.block:not(.collapsed) .block-title .caret{transform:rotate(90deg)}
+.block-title h2{font-size:15.5px;margin:0;line-height:1.3}
+.block-title small{color:var(--muted);font-weight:400;font-size:13px}
+.block-meta{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+.mini-bar{width:76px;height:6px;border-radius:99px;background:var(--bar-bg);overflow:hidden}
+.mini-fill{height:100%;background:var(--done)}
+.block.collapsed .block-body{display:none}
+.block-desc{padding:10px 16px 2px;margin:0;font-size:13.5px;color:var(--muted)}
+
+.items{list-style:none;margin:0;padding:8px 12px 12px;display:grid;gap:8px}
+.item{border:1px solid var(--line);border-radius:10px;padding:11px 13px;background:var(--panel);display:grid;grid-template-columns:22px minmax(0,1fr);gap:10px;align-items:start}
+.item.done{background:color-mix(in srgb,var(--done-bg) 28%,var(--panel))}
+.item.hidden{display:none}
+
+.chk{width:18px;height:18px;border-radius:5px;border:1.5px solid var(--faint);display:grid;place-items:center;margin-top:2px;font-size:12px;font-weight:700;flex-shrink:0}
+.item.done .chk{background:var(--done);border-color:var(--done);color:#fff}
+.item.wip .chk{background:var(--wip);border-color:var(--wip);color:#fff}
+.item.proposal .chk{border-style:dashed}
+
+.item-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:4px}
+.item-id{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;color:var(--faint)}
+.item-title{font-weight:600;font-size:14.5px}
+.item.done .item-title{color:var(--ink)}
+.badges{display:flex;flex-wrap:wrap;gap:5px;margin-left:auto}
+.badge{display:inline-block;font:600 10.5px/1 system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase;padding:3px 7px;border-radius:5px;white-space:nowrap}
+.b-done{color:var(--done);background:var(--done-bg)}
+.b-todo{color:var(--todo);background:var(--todo-bg)}
+.b-wip{color:var(--wip);background:var(--wip-bg)}
+.b-proposal{color:var(--prop);background:var(--prop-bg)}
+.b-arch{color:var(--muted);background:var(--panel-2);border:1px solid var(--line);text-transform:none;letter-spacing:0;font-weight:600}
+.b-compat{color:var(--compat);background:var(--compat-bg)}
+.b-optin{color:var(--optin);background:var(--optin-bg)}
+.b-newarch{color:var(--newarch);background:var(--newarch-bg)}
+.b-commit{font-family:ui-monospace,Consolas,monospace;color:var(--done);background:var(--done-bg);text-transform:none;letter-spacing:0}
+
+.item-desc{margin:0 0 6px;font-size:13.5px;color:var(--muted)}
+.item-foot{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--faint);align-items:center}
+.files{display:flex;flex-wrap:wrap;gap:5px}
+.files code{font-size:11.5px;color:var(--ink)}
+
+.ckpt-panel{margin-top:24px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);background:var(--panel-2)}
+tr:last-child td{border-bottom:0}
+.empty{padding:28px;text-align:center;color:var(--muted);display:none}
+.footer-note{margin-top:20px;font-size:12.5px;color:var(--faint);display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>nigmo-sr: Architecture &amp; Bugfix Checklist</h1>
+      <p class="lede">Living tracker for critical training/inference fixes, architecture-specific optimizations, pipeline improvements, and candidate new SR models. Compatibility tags show whether a change preserves existing checkpoints in <code>models/</code> verbatim (<b>ckpt-safe</b>), is gated behind a flag/default (<b>opt-in</b>), or introduces a new model family (<b>new-arch</b>).</p>
+    </div>
+    <div class="head-actions">
+      <button class="btn" id="themeBtn" title="Toggle light/dark theme">Toggle theme</button>
+    </div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+  <div class="progress-wrap">
+    <div class="progress-top">
+      <span id="progLabel">Overall roadmap progress (Blocks 1–4; excludes Block 5 open proposals)</span>
+      <strong id="progPct">0%</strong>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progFill" style="width:0%"></div></div>
+  </div>
+
+  <div class="toolbar">
+    <input id="q" type="search" placeholder="Search tasks, files, architectures, commits (e.g. blindsr, propvsr, ema, 4086d6f)…" aria-label="Search checklist">
+    <div class="chips" id="statusChips">
+      <button class="chip active" data-status="all">All</button>
+      <button class="chip" data-status="done">Done</button>
+      <button class="chip" data-status="todo">Remaining</button>
+      <button class="chip" data-status="proposal">Proposals</button>
+    </div>
+    <div class="chips" id="archChips">
+      <button class="chip active" data-arch="all">All archs</button>
+      <button class="chip" data-arch="BlindSRUNet">BlindSRUNet</button>
+      <button class="chip" data-arch="EDSRLite">EDSRLite</button>
+      <button class="chip" data-arch="BasicVSR++">BasicVSR++</button>
+      <button class="chip" data-arch="PropVSRNet">PropVSRNet</button>
+      <button class="chip" data-arch="VSRNet">VSRNet</button>
+      <button class="chip" data-arch="Pipeline">Pipeline / Shared</button>
+    </div>
+    <button class="btn" id="expandAll">Expand all</button>
+    <button class="btn" id="collapseAll">Collapse all</button>
+  </div>
+
+  <main id="blocks"></main>
+  <div class="empty" id="empty">No checklist items match your current filter.</div>
+
+  <section class="block ckpt-panel" id="ckptPanel">
+    <div class="block-head" id="ckptToggle">
+      <div class="block-title">
+        <span class="caret">▸</span>
+        <h2>Verified Checkpoint Matrix <small><code>models/</code> compatibility baseline (CUDA fp32/fp16 inference, resume, pretrain)</small></h2>
+      </div>
+      <div class="block-meta"><span class="badge b-done">10 / 10 passing</span></div>
+    </div>
+    <div class="block-body">
+      <table>
+        <thead>
+          <tr>
+            <th>Checkpoint</th>
+            <th>Arch</th>
+            <th>Step</th>
+            <th>Verified Flows</th>
+            <th>Compatibility Notes</th>
+          </tr>
+        </thead>
+        <tbody id="ckptBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="footer-note">
+    <span>Branch: <code>restructure</code> · Source of truth updated alongside commits in <code>docs/architecture-roadmap.html</code></span>
+    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>ea604ea</code>)</span>
+  </div>
+</div>
+
+<script>
+const BLOCKS = [
+  {
+    id: "block-1",
+    title: "Block 1 — Critical Training & Inference Bug Fixes",
+    subtitle: "Faulty gradients, broken warps, inverted frequency loss, legacy resume crashes",
+    desc: "All critical correctness bugs identified in the initial audit. Every item below is fixed, unit-tested in tests/test_bugfixes.py, and verified against all 10 checkpoints in models/.",
+    open: true,
+    items: [
+      {
+        id: "B1-1",
+        status: "done",
+        title: "Float32 sampling grids in common/flow.py",
+        arch: ["Pipeline", "BasicVSR++", "PropVSRNet", "VSRNet"],
+        compat: "ckpt-safe",
+        commit: "4086d6f",
+        files: ["src/nigmo_sr/common/flow.py"],
+        desc: "Build base grids and run grid_sample in float32 when inputs are fp16/bf16, then cast back to input dtype. Eliminates ~1px FP16 border quantization at 1080p and FP16/FP32 dtype mismatches."
+      },
+      {
+        id: "B1-2",
+        status: "done",
+        title: "Resolution-independent pixel-space OffsetAlign in VSRNet",
+        arch: ["VSRNet"],
+        compat: "ckpt-safe",
+        commit: "4086d6f",
+        files: ["src/nigmo_sr/vsr/archs/vsrnet/align.py"],
+        desc: "Removed the broken sx=(W-1)/(lr_train-1) multiplier (which over-warped HD frames by W/lr_train) and routed warping through flow_warp. Empirical probe of monsterfinalmoretemporal-40.5k.pt confirmed raw offsets are already pixel-space (~0.58px at both 64px and 256px); also fixes fp16 grid_sample crash."
+      },
+      {
+        id: "B1-3",
+        status: "done",
+        title: "Resolution-independent pixel-space LRFlow in PropVSRNet (+ legacy auto-compat)",
+        arch: ["PropVSRNet"],
+        compat: "ckpt-safe",
+        commit: "4086d6f",
+        files: [
+          "src/nigmo_sr/vsr/archs/propvsr/lr_flow.py",
+          "src/nigmo_sr/vsr/archs/propvsr/model.py",
+          "src/nigmo_sr/vsr/archs/__init__.py",
+          "src/nigmo_sr/vsr/distill/kd.py",
+          "src/nigmo_sr/vsr/inference/loader.py",
+          "src/nigmo_sr/vsr/inference/cli.py",
+          "src/nigmo_sr/vsr/train/args.py",
+          "src/nigmo_sr/vsr/train/gan.py"
+        ],
+        desc: "New PropVSRNet runs default to flow_units='pixels' (max_disp=25px, with HR flow magnitude scaling in apply_causal_post) and record flow_units in arch_config(). Pre-fix checkpoints without arch.flow_units auto-resolve to 'normalized' on load/resume/distill, while keeping identical state-dict keys for --pretrained fine-tuning."
+      },
+      {
+        id: "B1-4",
+        status: "done",
+        title: "Fix inverted FrequencyLoss radial mask (DC at origin, Nyquist high-pass)",
+        arch: ["Pipeline"],
+        compat: "ckpt-safe",
+        commit: "d290a5d",
+        files: ["src/nigmo_sr/losses/frequency.py", "tests/fixtures/losses.json"],
+        desc: "Replaced unshifted linspace(-1, 1) coordinates with torch.fft.fftfreq / rfftfreq in float32. Both spectrum (SISR) and highpass (VSR) variants now ignore pure DC shifts (~0 loss) and properly penalize high frequencies up to Nyquist without FP16 cuFFT non-pow2 errors."
+      },
+      {
+        id: "B1-5",
+        status: "done",
+        title: "Call scaler.unscale_(opt) before clip_grad_norm_ in SISR trainers",
+        arch: ["Pipeline", "EDSRLite", "BlindSRUNet"],
+        compat: "ckpt-safe",
+        commit: "ea604ea",
+        files: ["src/nigmo_sr/sisr/train/gan_step.py", "src/nigmo_sr/sisr/train/supervised.py"],
+        desc: "Added scaler_D.unscale_(opt_D), scaler_G.unscale_(opt_G), and scaler.unscale_(opt) before gradient clipping so FP16 GradScaler no longer crushes effective gradient norms by ~65,536x."
+      },
+      {
+        id: "B1-6",
+        status: "done",
+        title: "Remove .clamp(0, 1) before differentiable reconstruction losses",
+        arch: ["Pipeline", "EDSRLite", "BlindSRUNet", "PropVSRNet", "VSRNet"],
+        compat: "ckpt-safe",
+        commit: "ea604ea",
+        files: [
+          "src/nigmo_sr/sisr/train/gan_step.py",
+          "src/nigmo_sr/sisr/train/supervised.py",
+          "src/nigmo_sr/vsr/train/gan.py"
+        ],
+        desc: "Stopped clamping generator output before rec_loss / crit / recon_loss so out-of-range predictions (<0 or >1) receive gradients pulling them back into [0, 1]. Validation and inference still clamp."
+      },
+      {
+        id: "B1-7",
+        status: "done",
+        title: "Fix VSR PatchGAN hinge averaging logits before relu",
+        arch: ["Pipeline", "PropVSRNet", "VSRNet"],
+        compat: "ckpt-safe",
+        commit: "ea604ea",
+        files: ["src/nigmo_sr/vsr/train/gan.py"],
+        desc: "Removed premature .mean(dim=(2,3)) on spatial and temporal discriminator logits before d_hinge / g_hinge so every PatchGAN receptive field is penalized independently."
+      },
+      {
+        id: "B1-8",
+        status: "done",
+        title: "Save/restore temp_loss state & legacy VSR resume compatibility",
+        arch: ["Pipeline", "VSRNet", "PropVSRNet"],
+        compat: "ckpt-safe",
+        commit: "ea604ea",
+        files: [
+          "src/nigmo_sr/vsr/train/gan.py",
+          "src/nigmo_sr/vsr/train/init_weights.py",
+          "tests/test_bugfixes.py"
+        ],
+        desc: "Persist temp_loss state_dict in new checkpoints; add _load_opt_G_compat (handles legacy checkpoints predating temp_loss params in opt_G) and 9-ch 'D' -> Dt routing for legacy single-discriminator VSR checkpoints like monsterfinalmoretemporal-40.5k.pt."
+      }
+    ]
+  },
+  {
+    id: "block-2",
+    title: "Block 2 — Architecture-Specific Fixes & Quick-Win Optimizations",
+    subtitle: "Checkpoint-compatible speedups, silent bug fixes, and edge-case hardening across all 5 architectures",
+    desc: "Targeted fixes inside existing architectures. Most items are 100% state-dict compatible with your existing checkpoints; opt-in behavior changes are flagged explicitly.",
+    open: true,
+    items: [
+      {
+        id: "B2-1",
+        status: "todo",
+        title: "BlindSRUNet: pass dw_kernel_size into AttnBottleneck & BottleneckAttentionBlock",
+        arch: ["BlindSRUNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/model.py", "src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
+        desc: "Currently kernel_size=5 is hardcoded in both classes, silently ignoring --dw_kernel_size in the bottleneck. Default stays 5 so existing checkpoints remain identical."
+      },
+      {
+        id: "B2-2",
+        status: "todo",
+        title: "BlindSRUNet: guard WindowAttention2D reflect pad on small tiles (<32px LR)",
+        arch: ["BlindSRUNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
+        desc: "F.pad(..., mode='reflect') throws RuntimeError when bottleneck h or w < window_size (pad >= size). Fall back to replicate padding when pad_h >= h or pad_w >= w."
+      },
+      {
+        id: "B2-3",
+        status: "todo",
+        title: "BlindSRUNet: use F.scaled_dot_product_attention in WindowAttention2D",
+        arch: ["BlindSRUNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py"],
+        desc: "Replace manual q @ k.T + softmax + attn @ v with PyTorch 2.x FlashAttention / memory-efficient SDPA for faster training/inference and lower VRAM with identical weights."
+      },
+      {
+        id: "B2-4",
+        status: "todo",
+        title: "BlindSRUNet: fuse LayerNorm2d via F.group_norm(1, ...) (AMP-safe & faster)",
+        arch: ["BlindSRUNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/layers.py"],
+        desc: "Replace 5 unfused Python ops (which also risk FP16 variance instability under autocast) with fused F.group_norm(x, 1, weight, bias, eps), keeping exact parameter shapes [1, C, 1, 1]."
+      },
+      {
+        id: "B2-5",
+        status: "todo",
+        title: "BlindSRUNet: global precomputed cond for tiled inference + feathered tiling",
+        arch: ["BlindSRUNet", "Pipeline"],
+        compat: "ckpt-safe",
+        files: [
+          "src/nigmo_sr/sisr/archs/blindsr_unet/model.py",
+          "src/nigmo_sr/sisr/inference/tiling.py"
+        ],
+        desc: "Allow forward(x, cond=None) so tiled inference computes DegradationEncoder once on the full image (eliminating per-tile brightness/sharpness shifts), and replace hard-copy tiling with feathered overlap blending + safe small-image padding."
+      },
+      {
+        id: "B2-6",
+        status: "todo",
+        title: "BasicVSR++: batch _reconstruct across B*T and optionally chunk SPyNet flow",
+        arch: ["BasicVSR++"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/vsr/archs/basicvsrpp/model.py"],
+        desc: "Replace the Python per-frame loop in _reconstruct with a batched [B*T, ...] pass (faster GPU utilization during training), and chunk SPyNet frame pairs along T during long-clip inference to cap VRAM spikes."
+      },
+      {
+        id: "B2-7",
+        status: "todo",
+        title: "BasicVSR++: validate even deform_groups & wire HR-only / GAN / perceptual training",
+        arch: ["BasicVSR++", "Pipeline"],
+        compat: "ckpt-safe",
+        files: [
+          "src/nigmo_sr/vsr/archs/basicvsrpp/alignment.py",
+          "src/nigmo_sr/vsr/train/basicvsrpp.py",
+          "src/nigmo_sr/vsr/train/args.py"
+        ],
+        desc: "Reject odd deform_groups cleanly in SecondOrderDeformableAlignment, and optionally add HR-only video degradation + perceptual/GAN losses to the BasicVSR++ trainer (currently paired Charbonnier only)."
+      },
+      {
+        id: "B2-8",
+        status: "todo",
+        title: "PropVSRNet: stop propagation at center frame c & batch self.feat across B*K",
+        arch: ["PropVSRNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/vsr/archs/propvsr/model.py"],
+        desc: "PropVSRNet.forward() currently propagates h_fwd and h_bwd through all K frames even though only h_fwd[c] and h_bwd[c] are used (~50% wasted propagation during training). Also batch self.feat across [B*K, 3, H, W] and fix short-clip mirror(i) IndexError in infer_sequence."
+      },
+      {
+        id: "B2-9",
+        status: "todo",
+        title: "VSRNet: batch self.feat across B*K, fix short-clip mirror(i), clean up align_feats",
+        arch: ["VSRNet"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/vsr/archs/vsrnet/model.py"],
+        desc: "Batch per-frame feature extraction in forward(), clamp mirror(i) cleanly for clips shorter than T//2+1, and clarify/deprecate unused align_feats without breaking old checkpoint configs."
+      },
+      {
+        id: "B2-10",
+        status: "todo",
+        title: "EDSRLite: optional global bicubic residual skip & nonlinear x4 upsampler",
+        arch: ["EDSRLite"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/sisr/archs/edsr.py", "src/nigmo_sr/sisr/archs/factory.py"],
+        desc: "Add opt-in global_residual=True (bicubic base + residual) and upsample_act=True (ReLU between x4 PixelShuffle stages) for new training runs while keeping defaults compatible with existing EDSR checkpoints."
+      }
+    ]
+  },
+  {
+    id: "block-3",
+    title: "Block 3 — Training & Loss Pipeline Improvements",
+    subtitle: "Faster GAN steps, Generator EMA, perceptual normalization, stronger temporal loss",
+    desc: "Cross-cutting training stability and speed upgrades shared across SISR and VSR.",
+    open: true,
+    items: [
+      {
+        id: "B3-1",
+        status: "todo",
+        title: "Eliminate duplicate Generator forward pass per GAN step (+ freeze D in G step)",
+        arch: ["Pipeline"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/sisr/train/gan_step.py", "src/nigmo_sr/vsr/train/gan.py"],
+        desc: "Compute fake = G(lr) once per step, train D on fake.detach(), freeze D parameters during G's backward pass, and wrap D(hr_img) feature-matching extraction in torch.no_grad(). Roughly halves generator compute on causal-unroll VSR runs."
+      },
+      {
+        id: "B3-2",
+        status: "todo",
+        title: "Add Generator EMA (Exponential Moving Average) for SISR & VSR trainers",
+        arch: ["Pipeline"],
+        compat: "ckpt-safe",
+        files: [
+          "src/nigmo_sr/common/train_utils.py",
+          "src/nigmo_sr/sisr/train/gan_step.py",
+          "src/nigmo_sr/sisr/train/gan_hronly.py",
+          "src/nigmo_sr/sisr/train/gan_paired.py",
+          "src/nigmo_sr/vsr/train/gan.py",
+          "src/nigmo_sr/vsr/train/basicvsrpp.py"
+        ],
+        desc: "Maintain an EMA shadow copy of G (e.g. decay=0.999), save/restore optionally in checkpoints (backwards-compatible with old checkpoints lacking G_ema), validate on EMA weights, and export EMA weights for cleaner, less flickering inference."
+      },
+      {
+        id: "B3-3",
+        status: "todo",
+        title: "Fix VSR PerceptualLoss VGG19 normalization + optional deeper layers (relu4_4/5_4)",
+        arch: ["Pipeline"],
+        compat: "ckpt-safe",
+        files: ["src/nigmo_sr/losses/perceptual.py"],
+        desc: "VSR perceptual loss currently feeds (x-0.5)*2 into ImageNet-pretrained VGG19 instead of ImageNet mean/std normalization. Fix normalization (optionally keeping legacy mode for exact A/B) and add multi-layer ESRGAN-style perceptual option."
+      },
+      {
+        id: "B3-4",
+        status: "todo",
+        title: "Fix unsupervised flow cheating in TemporalWarpConsistencyLoss",
+        arch: ["Pipeline", "PropVSRNet", "VSRNet"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/losses/temporal.py", "src/nigmo_sr/vsr/train/gan.py"],
+        desc: "Add an LR photometric alignment term and/or forward-backward occlusion mask (or allow using frozen pretrained SPyNet for warp consistency) so temp_loss._LRFlow cannot cheat by warping matching flat regions."
+      },
+      {
+        id: "B3-5",
+        status: "todo",
+        title: "Avoid stepping lr_scheduler when GradScaler skips an overflowed step",
+        arch: ["Pipeline"],
+        compat: "ckpt-safe",
+        files: [
+          "src/nigmo_sr/sisr/train/gan_step.py",
+          "src/nigmo_sr/sisr/train/supervised.py",
+          "src/nigmo_sr/vsr/train/gan.py",
+          "src/nigmo_sr/vsr/train/basicvsrpp.py"
+        ],
+        desc: "Check scaler.get_scale() before/after scaler.update() so lr_scheduler.step() only advances when optimizer.step() actually executed (removes PyTorch's step-order warning on step-1 FP16 backoff)."
+      }
+    ]
+  },
+  {
+    id: "block-4",
+    title: "Block 4 — Deeper Architectural Modifications",
+    subtitle: "Higher-ceiling upgrades for new training runs (opt-in / versioned so legacy checkpoints stay untouched)",
+    desc: "Structural upgrades that change weights/layers and therefore apply to newly trained or fine-tuned models.",
+    open: false,
+    items: [
+      {
+        id: "B4-1",
+        status: "todo",
+        title: "BlindSRUNet v2: Shifted-Window Attention + 2D Relative Positional Bias / RoPE + ICNR init",
+        arch: ["BlindSRUNet"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py", "src/nigmo_sr/sisr/archs/blindsr_unet/model.py"],
+        desc: "Add alternating shifted windows (SW-MSA) so bottleneck attention crosses window boundaries, add 2D RPB or 2D RoPE so attention has spatial awareness, and apply ICNR initialization to PixelShuffle layers to reduce checkerboard artifacts."
+      },
+      {
+        id: "B4-2",
+        status: "todo",
+        title: "PropVSRNet / VSRNet: Multi-scale pyramid flow (or SPyNet) + global bicubic skip",
+        arch: ["PropVSRNet", "VSRNet"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/vsr/archs/propvsr/", "src/nigmo_sr/vsr/archs/vsrnet/"],
+        desc: "Replace the 9x9 / 7x7 single-scale CNN flow with an opt-in 3-level coarse-to-fine pyramid (or frozen/low-LR SPyNet) to track motions >4px, plus an opt-in global bicubic residual skip (base + out)."
+      },
+      {
+        id: "B4-3",
+        status: "todo",
+        title: "CausalPostTrunkRefiner: warp-confidence / occlusion & scene-cut gating",
+        arch: ["PropVSRNet"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/vsr/archs/propvsr/refiner.py", "src/nigmo_sr/vsr/archs/propvsr/model.py"],
+        desc: "Feed warped-RGB error or forward-backward flow consistency into the refiner gate (and support hard state reset on scene cuts) so disocclusions and hard cuts don't ghost from the previous frame."
+      },
+      {
+        id: "B4-4",
+        status: "todo",
+        title: "Add Spectral-Norm U-Net Discriminator (Real-ESRGAN style)",
+        arch: ["Pipeline"],
+        compat: "opt-in",
+        files: ["src/nigmo_sr/discriminators/"],
+        desc: "Provide a per-pixel UNetDiscriminatorSN option alongside PatchDiscriminator for sharper, more consistent line art and fine texture feedback during GAN training."
+      }
+    ]
+  },
+  {
+    id: "block-5",
+    title: "Block 5 — Candidate New Architectures (Proposals)",
+    subtitle: "Modern SISR & VSR model families to evaluate and add based on target workload",
+    desc: "Whole new architectures worth considering once existing models and pipelines are tuned. Pick whichever best fits your speed vs quality target.",
+    open: false,
+    items: [
+      {
+        id: "B5-1",
+        status: "proposal",
+        title: "Fast / Real-Time SISR: SPAN or PLKSR",
+        arch: ["Pipeline"],
+        compat: "new-arch",
+        files: ["src/nigmo_sr/sisr/archs/"],
+        desc: "NTIRE-winning lightweight CNNs; dramatically faster than BlindSRUNet and much stronger than EDSRLite at similar parameter budgets, with zero window/tiling artifacts—ideal for anime & fast frame-by-frame upscaling."
+      },
+      {
+        id: "B5-2",
+        status: "proposal",
+        title: "High-Quality Blind SISR: NAFNet-SR / HAT / DAT",
+        arch: ["Pipeline"],
+        compat: "new-arch",
+        files: ["src/nigmo_sr/sisr/archs/"],
+        desc: "Top non-diffusion SISR backbones. NAFNet-SR is a direct, faster evolution of BlindSRUNet's gated DW blocks; HAT/DAT pair channel + overlapping/shifted window attention for maximum restoration fidelity."
+      },
+      {
+        id: "B5-3",
+        status: "proposal",
+        title: "Blind Real-World VSR: RealBasicVSR (Pre-cleaning + BasicVSR++)",
+        arch: ["BasicVSR++"],
+        compat: "new-arch",
+        files: ["src/nigmo_sr/vsr/archs/"],
+        desc: "Adds a lightweight dynamic image-cleaning module in front of BasicVSR++ so SPyNet and deformable alignment operate on denoised/deblocked frames instead of propagating compression/composite artifacts."
+      },
+      {
+        id: "B5-4",
+        status: "proposal",
+        title: "Transformer VSR: IART or RVRT (Implicit Alignment)",
+        arch: ["Pipeline"],
+        compat: "new-arch",
+        files: ["src/nigmo_sr/vsr/archs/"],
+        desc: "Replaces pure optical-flow DCNv2 warping with implicit/guided attention alignment—handles large motion, anime cel-stepped motion (2s/3s), and occlusions far better than flow-only propagation."
+      },
+      {
+        id: "B5-5",
+        status: "proposal",
+        title: "Streaming / Low-Latency VSR: StreamVSR / Light-VSR",
+        arch: ["Pipeline"],
+        compat: "new-arch",
+        files: ["src/nigmo_sr/vsr/archs/"],
+        desc: "Single-pass recurrent hidden state with 1–2 frame lookahead and explicit scene-cut reset; cleaner and faster successor to PropVSR + causal_post without redundant sliding-window recomputation."
+      }
+    ]
+  }
+];
+
+const CHECKPOINTS = [
+  { path: "sisr-gan-edsr/augtest-s4-10k.pt", arch: "EDSRLite (f128, r115, k5, x2)", step: "10,000", flows: "infer (fp32/fp16/tiled) · pretrain · resume+gan_step", notes: "Legacy format (no arch metadata); auto-inferred" },
+  { path: "sisr-gan-edsr/dbpromoimages-v3-27k_GD.pt", arch: "EDSRLite (f64, r115, k3, x2)", step: "27,000", flows: "infer (fp32/fp16/tiled) · pretrain · resume+gan_step", notes: "Legacy format (no arch metadata); auto-inferred" },
+  { path: "sisr-gan-unet/augtest3-p2p3-s2-114k.pt", arch: "BlindSRUNet (large, x2)", step: "114,000", flows: "infer (fp32/fp16/tiled) · pretrain · resume+gan_step", notes: "Legacy format (no arch metadata); auto-inferred" },
+  { path: "sisr-gan-unet/sisr_gan_blindsr_unet_x2_39800_GD.pt", arch: "BlindSRUNet (small, x2)", step: "39,800", flows: "infer (fp32/fp16/tiled) · pretrain · resume+gan_step", notes: "Legacy format (no arch metadata); auto-inferred" },
+  { path: "vsr-ebvsrpp/monsterbig_multianime_x2_native-s4-14k.pt", arch: "BasicVSR++ (c64, n15, native, x2)", step: "14,000", flows: "infer (fp16) · resume · cross-mode pretrain (98.1%)", notes: "Arch metadata without 'name'; auto-detected" },
+  { path: "vsr-ebvsrpp/monsteroverfit_basicvsrpp_temporal_x2-4.5k.pt", arch: "BasicVSR++ (c64, n7, native, x2)", step: "4,500", flows: "infer (fp16) · resume · cross-mode pretrain (97.5%)", notes: "Arch metadata without 'name'/'propagation_mode'" },
+  { path: "vsr-off-attn/monsterfinalmoretemporal-40.5k.pt", arch: "VSRNet offset_attn (f64, r115, x2)", step: "40,500", flows: "infer (fp32/fp16) · resume · pretrain", notes: "Legacy 9-ch 'D' -> Dt + opt_G without temp_loss handled" },
+  { path: "vsr-propvsr/bandingtest-3.6k.pt", arch: "PropVSR (f64, r115, x2)", step: "3,600", flows: "infer (fp32/fp16) · resume · pretrain (pixels+causal)", notes: "Auto-resolves legacy flow_units='normalized'; no spatial D" },
+  { path: "vsr-propvsr/compositesim_test3_distilled-3.5k.pt", arch: "PropVSR (f64, r28, x1)", step: "3,500", flows: "infer (fp32/fp16) · resume · pretrain (pixels+causal)", notes: "Distilled x1 model; auto-resolves flow_units='normalized'" },
+  { path: "vsr-propvsr/memoriestrial2evsr-26k.pt", arch: "PropVSR (f64, r115, x2)", step: "26,000", flows: "infer (fp32/fp16) · resume · pretrain (pixels+causal)", notes: "Auto-resolves legacy flow_units='normalized'" }
+];
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+const state = { status: "all", arch: "all", q: "" };
+
+function statusBadge(s) {
+  if (s === "done") return `<span class="badge b-done">done</span>`;
+  if (s === "wip") return `<span class="badge b-wip">in progress</span>`;
+  if (s === "proposal") return `<span class="badge b-proposal">proposal</span>`;
+  return `<span class="badge b-todo">to do</span>`;
+}
+
+function compatBadge(c) {
+  if (c === "ckpt-safe") return `<span class="badge b-compat" title="Preserves state-dict compatibility with existing checkpoints">ckpt-safe</span>`;
+  if (c === "opt-in") return `<span class="badge b-optin" title="Opt-in / default preserves legacy checkpoint behavior">opt-in</span>`;
+  return `<span class="badge b-newarch" title="New architecture family">new-arch</span>`;
+}
+
+function renderStats() {
+  const all = BLOCKS.flatMap(b => b.items);
+  const core = all.filter(i => i.status !== "proposal");
+  const done = core.filter(i => i.status === "done").length;
+  const todo = core.filter(i => i.status !== "done").length;
+  const props = all.filter(i => i.status === "proposal").length;
+  const pct = core.length ? Math.round((done / core.length) * 100) : 0;
+
+  document.getElementById("stats").innerHTML = `
+    <div class="stat is-done"><b>${done}</b><span>Completed fixes / tasks</span></div>
+    <div class="stat is-todo"><b>${todo}</b><span>Remaining roadmap tasks</span></div>
+    <div class="stat is-prop"><b>${props}</b><span>New-arch proposals</span></div>
+    <div class="stat"><b>10 / 10</b><span>Checkpoints verified on CUDA</span></div>
+  `;
+  document.getElementById("progPct").textContent = `${done} / ${core.length} (${pct}%)`;
+  document.getElementById("progFill").style.width = `${pct}%`;
+}
+
+function renderBlocks() {
+  const root = document.getElementById("blocks");
+  root.innerHTML = BLOCKS.map(b => {
+    const done = b.items.filter(i => i.status === "done").length;
+    const total = b.items.length;
+    const pct = total ? Math.round((done / total) * 100) : 0;
+    const itemsHtml = b.items.map(it => {
+      const icon = it.status === "done" ? "✓" : it.status === "wip" ? "…" : "";
+      const archBadges = it.arch.map(a => `<span class="badge b-arch">${esc(a)}</span>`).join("");
+      const commitBadge = it.commit ? `<span class="badge b-commit">${esc(it.commit)}</span>` : "";
+      const filesHtml = (it.files || []).map(f => `<code>${esc(f)}</code>`).join("");
+      const hay = [it.id, it.title, it.desc, it.commit || "", ...(it.arch || []), ...(it.files || [])].join(" ").toLowerCase();
+      return `
+        <li class="item ${esc(it.status)}" data-status="${esc(it.status)}" data-arch="${esc(it.arch.join("|"))}" data-hay="${esc(hay)}">
+          <div class="chk" aria-hidden="true">${icon}</div>
+          <div>
+            <div class="item-top">
+              <span class="item-id">${esc(it.id)}</span>
+              <span class="item-title">${esc(it.title)}</span>
+              <div class="badges">${statusBadge(it.status)}${compatBadge(it.compat)}${commitBadge}${archBadges}</div>
+            </div>
+            <p class="item-desc">${esc(it.desc)}</p>
+            ${filesHtml ? `<div class="item-foot"><div class="files">${filesHtml}</div></div>` : ""}
+          </div>
+        </li>`;
+    }).join("");
+
+    return `
+      <section class="block ${b.open ? "" : "collapsed"}" id="${esc(b.id)}">
+        <div class="block-head">
+          <div class="block-title">
+            <span class="caret">▸</span>
+            <div>
+              <h2>${esc(b.title)}</h2>
+              <small>${esc(b.subtitle)}</small>
+            </div>
+          </div>
+          <div class="block-meta">
+            <span>${done} / ${total} done</span>
+            <div class="mini-bar"><div class="mini-fill" style="width:${pct}%"></div></div>
+          </div>
+        </div>
+        <div class="block-body">
+          <p class="block-desc">${esc(b.desc)}</p>
+          <ul class="items">${itemsHtml}</ul>
+        </div>
+      </section>`;
+  }).join("");
+
+  root.querySelectorAll(".block-head").forEach(h => {
+    h.addEventListener("click", () => h.parentElement.classList.toggle("collapsed"));
+  });
+}
+
+function renderCheckpoints() {
+  document.getElementById("ckptBody").innerHTML = CHECKPOINTS.map(c => `
+    <tr>
+      <td><code>${esc(c.path)}</code></td>
+      <td>${esc(c.arch)}</td>
+      <td class="mono">${esc(c.step)}</td>
+      <td>${esc(c.flows)}</td>
+      <td style="color:var(--muted)">${esc(c.notes)}</td>
+    </tr>
+  `).join("");
+  document.getElementById("ckptToggle").addEventListener("click", () => {
+    document.getElementById("ckptPanel").classList.toggle("collapsed");
+  });
+}
+
+function applyFilter() {
+  let visibleTotal = 0;
+  document.querySelectorAll("#blocks .block").forEach(blk => {
+    let blkVisible = 0;
+    blk.querySelectorAll(".item").forEach(el => {
+      const st = el.dataset.status;
+      const archs = el.dataset.arch.split("|");
+      const hay = el.dataset.hay;
+      const okStatus = state.status === "all"
+        || (state.status === "todo" ? (st === "todo" || st === "wip") : st === state.status);
+      const okArch = state.arch === "all" || archs.includes(state.arch);
+      const okQ = !state.q || hay.includes(state.q);
+      const show = okStatus && okArch && okQ;
+      el.classList.toggle("hidden", !show);
+      if (show) { blkVisible++; visibleTotal++; }
+    });
+    blk.style.display = blkVisible ? "" : "none";
+    if (state.q && blkVisible) blk.classList.remove("collapsed");
+  });
+  document.getElementById("empty").style.display = visibleTotal ? "none" : "block";
+}
+
+function setupControls() {
+  document.getElementById("q").addEventListener("input", e => {
+    state.q = e.target.value.trim().toLowerCase();
+    applyFilter();
+  });
+  document.getElementById("statusChips").addEventListener("click", e => {
+    const btn = e.target.closest(".chip");
+    if (!btn) return;
+    document.querySelectorAll("#statusChips .chip").forEach(c => c.classList.remove("active"));
+    btn.classList.add("active");
+    state.status = btn.dataset.status;
+    applyFilter();
+  });
+  document.getElementById("archChips").addEventListener("click", e => {
+    const btn = e.target.closest(".chip");
+    if (!btn) return;
+    document.querySelectorAll("#archChips .chip").forEach(c => c.classList.remove("active"));
+    btn.classList.add("active");
+    state.arch = btn.dataset.arch;
+    applyFilter();
+  });
+  document.getElementById("expandAll").addEventListener("click", () => {
+    document.querySelectorAll(".block").forEach(b => b.classList.remove("collapsed"));
+  });
+  document.getElementById("collapseAll").addEventListener("click", () => {
+    document.querySelectorAll(".block").forEach(b => b.classList.add("collapsed"));
+  });
+  document.getElementById("themeBtn").addEventListener("click", () => {
+    const r = document.documentElement;
+    const cur = r.getAttribute("data-theme");
+    const darkPref = window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const next = cur ? (cur === "dark" ? "light" : "dark") : (darkPref ? "light" : "dark");
+    r.setAttribute("data-theme", next);
+  });
+}
+
+renderStats();
+renderBlocks();
+renderCheckpoints();
+setupControls();
+applyFilter();
+</script>
+</body>
+</html>
