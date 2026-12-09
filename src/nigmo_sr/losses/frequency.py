@@ -5,6 +5,8 @@
 * ``variant="highpass"`` (VSR): masks the full fft2, transforms back, and
   compares the high-passed images in the spatial domain.
 """
+import math
+
 import torch
 import torch.nn as nn
 
@@ -21,34 +23,34 @@ class FrequencyLoss(nn.Module):
         self.variant = variant
 
     def _spectrum(self, pred, target):
-        # rfft2 over last two dims; compare magnitude
-        P = torch.fft.rfft2(pred, norm="ortho")
-        T = torch.fft.rfft2(target, norm="ortho")
+        # Compute FFT in float32 (cuFFT fp16 rejects non-power-of-two sizes).
+        pred_f, target_f = pred.float(), target.float()
+        P = torch.fft.rfft2(pred_f, norm="ortho")
+        T = torch.fft.rfft2(target_f, norm="ortho")
         magP, magT = P.abs(), T.abs()
 
-        # build radial high-pass mask
-        B, C, H, W_r = magP.shape
-        H_full = pred.shape[-2]
-        W_full = pred.shape[-1]
-        yy = torch.linspace(-1, 1, steps=H_full, device=pred.device).unsqueeze(1).expand(H_full, W_full)
-        xx = torch.linspace(-1, 1, steps=W_full, device=pred.device).unsqueeze(0).expand(H_full, W_full)
-        rr = torch.sqrt(xx * xx + yy * yy)  # 0 (center) to ~sqrt(2)
-        rr = rr / rr.max()                  # normalize to [0,1]
-        hp = (rr >= self.cutoff).float()    # HxW
-        # rfft width is W_full//2+1
-        hp_r = hp[:, :W_r][None, None, :, :]
+        # Radial frequency in [0, 1] matching unshifted rfft2 layout (DC at (0, 0),
+        # Nyquist at (H//2, W//2)).
+        H_full, W_full = pred_f.shape[-2], pred_f.shape[-1]
+        fy = torch.fft.fftfreq(H_full, device=pred.device, dtype=torch.float32) * 2.0
+        fx = torch.fft.rfftfreq(W_full, device=pred.device, dtype=torch.float32) * 2.0
+        yy, xx = torch.meshgrid(fy, fx, indexing="ij")
+        rr = torch.sqrt(xx * xx + yy * yy) / math.sqrt(2.0)  # 0 (DC) to 1 (diagonal Nyquist)
+        hp_r = (rr >= self.cutoff).float()[None, None, :, :]
         if self.mode == "l1":
             return (hp_r * (magP - magT).abs()).mean()
         diff = hp_r * (magP - magT)
         return (diff * diff).mean()
 
     def _highpass(self, pred, target):
-        B, C, H, W = pred.shape
-        fx = torch.fft.fft2(pred, norm="ortho")
-        fy = torch.fft.fft2(target, norm="ortho")
-        yy, xx = torch.meshgrid(torch.linspace(-1, 1, H, device=pred.device),
-                                torch.linspace(-1, 1, W, device=pred.device), indexing="ij")
-        rr = torch.sqrt(xx ** 2 + yy ** 2)
+        pred_f, target_f = pred.float(), target.float()
+        _, _, H, W = pred_f.shape
+        fx = torch.fft.fft2(pred_f, norm="ortho")
+        fy = torch.fft.fft2(target_f, norm="ortho")
+        freq_y = torch.fft.fftfreq(H, device=pred.device, dtype=torch.float32) * 2.0
+        freq_x = torch.fft.fftfreq(W, device=pred.device, dtype=torch.float32) * 2.0
+        yy, xx = torch.meshgrid(freq_y, freq_x, indexing="ij")
+        rr = torch.sqrt(xx * xx + yy * yy)  # 0 (DC) to sqrt(2) (diagonal Nyquist)
         mask = (rr >= self.cutoff).float().view(1, 1, H, W)
         hp = torch.fft.ifft2(fx * mask, norm="ortho").real
         ht = torch.fft.ifft2(fy * mask, norm="ortho").real
