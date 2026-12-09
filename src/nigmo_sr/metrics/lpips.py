@@ -32,6 +32,8 @@ class LPIPSWrapper(nn.Module):
             self.register_buffer("mean", torch.tensor([0.485,0.456,0.406]).view(1,3,1,1))
             self.register_buffer("std",  torch.tensor([0.229,0.224,0.225]).view(1,3,1,1))
             self.official = None
+            if device:
+                self.to(device)
 
     def forward(self, x, y):
         # x,y: Bx3xHxW in [0,1]
@@ -44,8 +46,10 @@ class LPIPSWrapper(nn.Module):
             return d.view(d.size(0))
         # Fallback: VGG features L2 diffs
         # Normalize to ImageNet stats
-        x = (x - self.mean) / self.std
-        y = (y - self.mean) / self.std
+        mean = self.mean.to(device=x.device, dtype=x.dtype)
+        std = self.std.to(device=x.device, dtype=x.dtype)
+        x = (x - mean) / std
+        y = (y - mean) / std
         with torch.no_grad():
             feats_x = []
             feats_y = []
