@@ -63,7 +63,8 @@ def main(argv=None):
             log(f"Loaded pretrained G from {args.pretrained}")
 
     rec_loss = CompositeLoss(pixel_mode="l1", l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq,
-                             l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr").to(device)
+                             l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr",
+                             perceptual_variant=getattr(args, "perceptual_variant", "sisr")).to(device)
     lpips_metric = None
     if args.lpips:
         from ...metrics.lpips import LPIPSWrapper

@@ -60,4 +60,6 @@ def build_gan_hronly_parser():
                     help="if >0, run an additional validation on degraded LR synthesized from valHR")
     ap.add_argument("--val_degrade_seed", type=int, default=1234,
                     help="seed for deterministic degraded validation (seed + index)")
+    ap.add_argument("--val_lr_dir", type=str, default=None,
+                    help="optional folder of fixed pre-degraded LR tiles paired with valHR for apples-to-apples A/B benchmarks")
     return ap

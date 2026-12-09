@@ -59,6 +59,8 @@ def add_loss_args(ap, *, l_pix=0.5, l_grad=0.05, l_freq=0.05, l_perc=0.10, freq_
     g.add_argument("--l_grad", type=float, default=l_grad)
     g.add_argument("--l_freq", type=float, default=l_freq)
     g.add_argument("--l_perc", type=float, default=l_perc)
+    g.add_argument("--perceptual_variant", type=str, default="sisr", choices=["sisr", "vsr", "vgg54"],
+                   help="VGG19 perceptual loss variant (vgg54 = 5-layer Real-ESRGAN style)")
     g.add_argument("--freq_cutoff", type=float, default=freq_cutoff)
     return g
 

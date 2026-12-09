@@ -18,7 +18,7 @@ from ...discriminators import build_discriminator
 from ...losses import CompositeLoss
 from ...metrics import psnr
 from ..archs import make_generator
-from ..data import HROnlySISRDataset
+from ..data import HROnlySISRDataset, PairedSISRDataset
 from ..degradation import training_presets_path
 from .parsers import build_gan_hronly_parser as build_parser
 from .gan_step import gan_step, load_gan_state, make_gan_optim, save_gan_state
@@ -51,7 +51,16 @@ def main(argv=None):
     no_aug = dict(crop_mode="center", hflip_prob=0.0, vflip_prob=0.0, rot90_prob=0.0, color_jitter_prob=0.0)
     val_ds_clean = HROnlySISRDataset(hr_dir=dirs.val_hr, lr_degrade_prob=0.0, **no_aug, **common)
     val_ds_deg = None
-    if args.val_degrade_prob and args.val_degrade_prob > 0:
+    if getattr(args, "val_lr_dir", None):
+        val_ds_deg = PairedSISRDataset(
+            hr_dir=dirs.val_hr,
+            lr_dir=args.val_lr_dir,
+            hr_crop_size=args.hr_crop,
+            scale=args.scale,
+            crop_mode="center",
+        )
+        log(f"[VAL/degraded] using fixed paired valLR dir: {args.val_lr_dir}")
+    elif args.val_degrade_prob and args.val_degrade_prob > 0:
         val_ds_deg = HROnlySISRDataset(hr_dir=dirs.val_hr, lr_degrade_prob=float(args.val_degrade_prob),
                                        deterministic_degrade_seed=int(args.val_degrade_seed), **no_aug, **common)
 
@@ -80,7 +89,8 @@ def main(argv=None):
             log(f"Loaded pretrained G from {args.pretrained}")
 
     rec_loss = CompositeLoss(pixel_mode="l1", l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq,
-                             l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr").to(device)
+                             l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr",
+                             perceptual_variant=getattr(args, "perceptual_variant", "sisr")).to(device)
     lpips_metric = None
     if args.lpips:
         from ...metrics.lpips import LPIPSWrapper

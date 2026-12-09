@@ -1,0 +1,41 @@
+# BlindSR UNet v2 (large) + Real-ESRGAN UNetDiscriminatorSN + VGG54 perceptual + EMA
+# Benchmark recipe for augtest4 (256x256 HR tiles, x2, fixed degraded val benchmark).
+#   python scripts/train_sisr.py gan-hronly --config configs/sisr/blindsr_unet_v2_large_augtest4.yaml ^
+#     --data_root T:\_CodexProjects\_Upscaling\_datasets --dataset augtest4 ^
+#     --val_lr_dir results\val_benchmarks\augtest4_x2\valLR ^
+#     --exp_name augtest4-blindsrv2-large-unetd
+arch: blindsr_unet
+model_preset: large
+scale: 2
+hr_crop: 256
+crop_mode: random
+batch_size: 8
+steps: 12000
+num_workers: 4
+use_rpb: true
+use_shifted_window: true
+icnr_init: true
+D_type: unet
+D_base: 64
+lr_G: 1.5e-4
+lr_D: 1.0e-4
+wd: 1.0e-4
+ema_decay: 0.999
+l_pix: 1.0
+l_grad: 0.1
+l_freq: 0.05
+l_perc: 0.15
+perceptual_variant: vgg54
+freq_cutoff: 0.25
+adv_weight: 0.005
+fm_weight: 10.0
+adv_warmup: 1500
+degrade_pad_hr: 12
+lr_degrade_prob: 0.95
+color_jitter_prob: 0.3
+save_lr_augs: true
+val_every: 500
+val_save_every: 500
+val_max_save: 14
+log_every: 50
+lpips: true

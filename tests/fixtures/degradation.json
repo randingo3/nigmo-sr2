@@ -132,9 +132,9 @@
   }
  },
  "degrade_from_hr": {
-  "0": "4c75d5e9d00f6124b5574d8cf055ed44:48x48",
-  "1": "3ccab3e8f88fef3a047907b22288b6c1:48x48",
-  "1234": "7cb6c48cb5f5846d446059c010015800:48x48"
+  "0": "689d20c029f957460c63357e131d4b10:48x48",
+  "1": "8739a568d4af46b6c4e5a60fe7e04cfd:48x48",
+  "1234": "64bbf8a79703212b9f3e57f76c6d869c:48x48"
  },
  "filters": {
   "bloom": "980aab4e1a473448dd9cfc5bbe535118:64x64",
@@ -1770,6 +1770,9 @@
  "preset:dvd1": "446f5f4f608ed1efe01a9075afffdf1d:48x48",
  "preset:extreme1": "96553878d14c8d016102589050dcbb63:48x48",
  "preset:extreme1 ft endblur": "8f0f4e2fa61c77011b11b6fd13c54088:48x48",
+ "preset:halo_smear_waxy": "54207f12ced6cf5c2018aa9299b2037f:48x48",
+ "preset:mild_clean_jpeg": "f42d4f804b5b695cc43ecce8cfe09e24:48x48",
+ "preset:soft_lowbit_web": "04476bbd289dd63a97e6530c97cfbfe1:48x48",
  "preset:test5+chroabb": "3a93ece1a52444a27abdad33b416b9d7:48x48",
  "preset:testovershoot": "af3f8f9329553680f442912ae71bf8fb:48x48"
 }

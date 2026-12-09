@@ -52,7 +52,8 @@ def main(argv=None):
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.steps, eta_min=args.lr * 0.1)
     scaler = grad_scaler(True)
     crit = CompositeLoss(pixel_mode="l1", l_pix=args.l_pix, l_grad=args.l_grad, l_freq=args.l_freq,
-                         l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr").to(device)
+                         l_perc=args.l_perc, freq_cutoff=args.freq_cutoff, variant="sisr",
+                         perceptual_variant=getattr(args, "perceptual_variant", "sisr")).to(device)
 
     start_step = 0
     if args.resume:

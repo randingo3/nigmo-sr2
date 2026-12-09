@@ -78,9 +78,11 @@ class HROnlySISRDataset(Dataset):
     def __len__(self):
         return len(self.paths)
 
-    def _per_sample_rng(self, idx: int) -> torch.Generator:
+    def _per_sample_rng(self, idx: int) -> Optional[torch.Generator]:
+        if self.det_seed is None:
+            return None
         g = torch.Generator()
-        g.manual_seed(int(12345 + idx * 10007))
+        g.manual_seed(int(self.det_seed + idx * 10007))
         return g
 
     def __getitem__(self, idx: int):

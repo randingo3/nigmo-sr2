@@ -92,4 +92,37 @@ PRESETS = {
             {'op': 'gaussian_blur', 'radius': (0.0, 1.0), 'probability': 0.7},
         ],
     },
+    'soft_lowbit_web': {
+        'description': 'Soft out-of-focus blur + heavy low-bitrate JPEG + chroma bleed (no overshoot).',
+        'steps': [
+            {'op': 'gaussian_blur', 'radius': (0.5, 2.2), 'probability': 0.95},
+            {'op': 'resize', 'scale_factor': [2], 'resample': ['bilinear', 'bicubic', 'box'], 'probability': 1.0},
+            {'op': 'gaussian_blur', 'radius': (0.2, 1.4), 'probability': 0.85},
+            {'op': 'chroma', 'blur_radius': (1.0, 4.0), 'axis': ['h', 'v'], 'shift': (-2, 2), 'probability': 0.8},
+            {'op': 'jpeg', 'quality': (15, 42), 'probability': 1.0},
+            {'op': 'jpeg', 'quality': (25, 55), 'probability': 0.4},
+        ],
+    },
+    'halo_smear_waxy': {
+        'description': 'Broadcast/DVD directional halo, smear, waxy median/box degrain, and JPEG.',
+        'steps': [
+            {'op': 'directional_halo', 'direction': ['left', 'right'], 'blur_radius': (1.0, 2.5), 'shift': (1.0, 3.0), 'strength': (0.25, 0.75), 'clip_value': (16.0, 32.0), 'probability': 0.85},
+            {'op': 'horizontal_smear', 'radius': (1, 3), 'probability': 0.6},
+            {'op': 'vertical_smear', 'radius': (1, 2), 'probability': 0.4},
+            {'op': 'resize', 'scale_factor': [2], 'resample': ['bilinear', 'bicubic', 'lanczos', 'box'], 'probability': 1.0},
+            {'op': 'box_blur', 'radius': (0.3, 1.1), 'probability': 0.65},
+            {'op': 'median', 'size': [3], 'probability': 0.35},
+            {'op': 'chroma', 'blur_radius': (1.0, 3.5), 'axis': ['h', 'v'], 'shift': (-2, 2), 'probability': 0.8},
+            {'op': 'jpeg', 'quality': (25, 60), 'probability': 1.0},
+            {'op': 'unsharp_mask', 'radius': (0.5, 1.8), 'percent': (40, 240), 'threshold': (0, 0), 'probability': 0.6},
+        ],
+    },
+    'mild_clean_jpeg': {
+        'description': 'Mild compression / resampling anchor so the model preserves clean inputs without over-processing.',
+        'steps': [
+            {'op': 'gaussian_blur', 'radius': (0.0, 0.6), 'probability': 0.5},
+            {'op': 'resize', 'scale_factor': [2], 'resample': ['bilinear', 'bicubic', 'lanczos', 'box', 'hamming'], 'probability': 1.0},
+            {'op': 'jpeg', 'quality': (55, 92), 'probability': 0.85},
+        ],
+    },
 }
