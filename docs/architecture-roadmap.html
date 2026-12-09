@@ -204,7 +204,7 @@ tr:last-child td{border-bottom:0}
 
   <div class="footer-note">
     <span>Branch: <code>restructure</code> · Source of truth updated alongside commits in <code>docs/architecture-roadmap.html</code></span>
-    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>989babc</code>)</span>
+    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>8899f35</code>)</span>
   </div>
 </div>
 
@@ -443,60 +443,68 @@ const BLOCKS = [
     items: [
       {
         id: "B3-1",
-        status: "todo",
+        status: "done",
         title: "Eliminate duplicate Generator forward pass per GAN step (+ freeze D in G step)",
         arch: ["Pipeline"],
         compat: "ckpt-safe",
+        commit: "5b4add6",
         files: ["src/nigmo_sr/sisr/train/gan_step.py", "src/nigmo_sr/vsr/train/gan.py"],
-        desc: "Compute fake = G(lr) once per step, train D on fake.detach(), freeze D parameters during G's backward pass, and wrap D(hr_img) feature-matching extraction in torch.no_grad(). Roughly halves generator compute on causal-unroll VSR runs."
+        desc: "Compute fake = G(lr) (and VSR _training_sequences) once per step, train D/Dt on detached outputs, freeze D/Dt during G's backward pass, and wrap D(hr_img) feature matching in torch.no_grad()."
       },
       {
         id: "B3-2",
-        status: "todo",
+        status: "done",
         title: "Add Generator EMA (Exponential Moving Average) for SISR & VSR trainers",
         arch: ["Pipeline"],
         compat: "ckpt-safe",
+        commit: "5b4add6",
         files: [
           "src/nigmo_sr/common/train_utils.py",
+          "src/nigmo_sr/common/checkpoint.py",
           "src/nigmo_sr/sisr/train/gan_step.py",
           "src/nigmo_sr/sisr/train/gan_hronly.py",
           "src/nigmo_sr/sisr/train/gan_paired.py",
+          "src/nigmo_sr/sisr/train/supervised.py",
           "src/nigmo_sr/vsr/train/gan.py",
           "src/nigmo_sr/vsr/train/basicvsrpp.py"
         ],
-        desc: "Maintain an EMA shadow copy of G (e.g. decay=0.999), save/restore optionally in checkpoints (backwards-compatible with old checkpoints lacking G_ema), validate on EMA weights, and export EMA weights for cleaner, less flickering inference."
+        desc: "Added ModelEMA (--ema_decay 0.999, 0 disables) across all SISR & VSR trainers: saves/restores G_ema (syncing from G on legacy checkpoints), validates on EMA weights (preserving eval mode), exports *_G_ema_final.pt, and supports extract_generator_state(..., prefer_ema=True)."
       },
       {
         id: "B3-3",
-        status: "todo",
-        title: "Fix VSR PerceptualLoss VGG19 normalization + optional deeper layers (relu4_4/5_4)",
+        status: "done",
+        title: "Fix VSR PerceptualLoss VGG19 normalization + optional deeper layers (vgg54)",
         arch: ["Pipeline"],
         compat: "ckpt-safe",
-        files: ["src/nigmo_sr/losses/perceptual.py"],
-        desc: "VSR perceptual loss currently feeds (x-0.5)*2 into ImageNet-pretrained VGG19 instead of ImageNet mean/std normalization. Fix normalization (optionally keeping legacy mode for exact A/B) and add multi-layer ESRGAN-style perceptual option."
+        commit: "8899f35",
+        files: ["src/nigmo_sr/losses/perceptual.py", "src/nigmo_sr/losses/composite.py"],
+        desc: "Fixed VSR PerceptualLoss to normalize inputs with ImageNet mean/std (matching VGG19_Weights.IMAGENET1K_V1), wrapped target features in torch.no_grad(), and added Real-ESRGAN-style 5-layer variant='vgg54' (selectable via CompositeLoss perceptual_variant)."
       },
       {
         id: "B3-4",
-        status: "todo",
+        status: "done",
         title: "Fix unsupervised flow cheating in TemporalWarpConsistencyLoss",
         arch: ["Pipeline", "PropVSRNet", "VSRNet"],
-        compat: "opt-in",
-        files: ["src/nigmo_sr/losses/temporal.py", "src/nigmo_sr/vsr/train/gan.py"],
-        desc: "Add an LR photometric alignment term and/or forward-backward occlusion mask (or allow using frozen pretrained SPyNet for warp consistency) so temp_loss._LRFlow cannot cheat by warping matching flat regions."
+        compat: "ckpt-safe",
+        commit: "8899f35",
+        files: ["src/nigmo_sr/losses/temporal.py"],
+        desc: "Added LR photometric alignment supervision (photo_weight=0.25) so internal _LRFlow is anchored to real LR motion, detached soft occlusion masking (occ_alpha=10.0) to avoid penalizing disocclusions/scene cuts, FP32-safe _warp under AMP, and optional external flow_net injection."
       },
       {
         id: "B3-5",
-        status: "todo",
+        status: "done",
         title: "Avoid stepping lr_scheduler when GradScaler skips an overflowed step",
         arch: ["Pipeline"],
         compat: "ckpt-safe",
+        commit: "5b4add6",
         files: [
+          "src/nigmo_sr/common/runtime.py",
           "src/nigmo_sr/sisr/train/gan_step.py",
           "src/nigmo_sr/sisr/train/supervised.py",
           "src/nigmo_sr/vsr/train/gan.py",
           "src/nigmo_sr/vsr/train/basicvsrpp.py"
         ],
-        desc: "Check scaler.get_scale() before/after scaler.update() so lr_scheduler.step() only advances when optimizer.step() actually executed (removes PyTorch's step-order warning on step-1 FP16 backoff)."
+        desc: "Added scaler_step_and_update() checking scaler.get_scale() before/after update so lr_scheduler.step() and EMA updates only advance when optimizer.step() actually ran (eliminating PyTorch's step-order warning on FP16 backoff)."
       }
     ]
   },
@@ -505,7 +513,7 @@ const BLOCKS = [
     title: "Block 4 — Deeper Architectural Modifications",
     subtitle: "Higher-ceiling upgrades for new training runs (opt-in / versioned so legacy checkpoints stay untouched)",
     desc: "Structural upgrades that change weights/layers and therefore apply to newly trained or fine-tuned models.",
-    open: false,
+    open: true,
     items: [
       {
         id: "B4-1",
