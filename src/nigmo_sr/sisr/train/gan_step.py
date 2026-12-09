@@ -98,6 +98,28 @@ def save_gan_state(path: str, G, D, o: GANOptim, step: int, ema=None, **extra):
     save_ckpt(state, path)
 
 
+def _load_scheduler_compat(sched, saved_state: dict) -> None:
+    """Restore scheduler state, cleanly extending ``CosineAnnealingLR`` when
+    resuming with a larger ``--steps`` budget instead of letting it oscillate."""
+    new_t_max = getattr(sched, "T_max", None)
+    new_eta_min = getattr(sched, "eta_min", None)
+    saved_t_max = saved_state.get("T_max") if isinstance(saved_state, dict) else None
+    sched.load_state_dict(saved_state)
+    if (
+        isinstance(sched, torch.optim.lr_scheduler.CosineAnnealingLR)
+        and new_t_max is not None
+        and saved_t_max is not None
+        and int(new_t_max) > int(saved_t_max)
+    ):
+        sched.T_max = int(new_t_max)
+        if new_eta_min is not None:
+            sched.eta_min = float(new_eta_min)
+        lrs = sched._get_closed_form_lr()
+        for group, lr in zip(sched.optimizer.param_groups, lrs):
+            group["lr"] = lr
+        sched._last_lr = list(lrs)
+
+
 def load_gan_state(path: str, G, D, o: GANOptim, device, ema=None) -> int:
     """Restore an exact training state; returns the step to continue from."""
     ckpt = torch.load(path, map_location=device)
@@ -105,8 +127,8 @@ def load_gan_state(path: str, G, D, o: GANOptim, device, ema=None) -> int:
     D.load_state_dict(ckpt["D"])
     o.opt_G.load_state_dict(ckpt["opt_G"])
     o.opt_D.load_state_dict(ckpt["opt_D"])
-    o.sched_G.load_state_dict(ckpt["sched_G"])
-    o.sched_D.load_state_dict(ckpt["sched_D"])
+    _load_scheduler_compat(o.sched_G, ckpt["sched_G"])
+    _load_scheduler_compat(o.sched_D, ckpt["sched_D"])
     if "scaler_G" in ckpt:
         o.scaler_G.load_state_dict(ckpt["scaler_G"])
     if "scaler_D" in ckpt:
