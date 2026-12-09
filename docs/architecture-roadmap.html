@@ -204,7 +204,7 @@ tr:last-child td{border-bottom:0}
 
   <div class="footer-note">
     <span>Branch: <code>restructure</code> · Source of truth updated alongside commits in <code>docs/architecture-roadmap.html</code></span>
-    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>8899f35</code>)</span>
+    <span id="lastUpdated">Last updated: 2026-12-09 (through commit <code>6450bb5</code>)</span>
   </div>
 </div>
 
@@ -517,39 +517,71 @@ const BLOCKS = [
     items: [
       {
         id: "B4-1",
-        status: "todo",
-        title: "BlindSRUNet v2: Shifted-Window Attention + 2D Relative Positional Bias / RoPE + ICNR init",
+        status: "done",
+        title: "BlindSRUNet v2: Shifted-Window Attention + 2D Relative Positional Bias + ICNR init",
         arch: ["BlindSRUNet"],
         compat: "opt-in",
-        files: ["src/nigmo_sr/sisr/archs/blindsr_unet/attention.py", "src/nigmo_sr/sisr/archs/blindsr_unet/model.py"],
-        desc: "Add alternating shifted windows (SW-MSA) so bottleneck attention crosses window boundaries, add 2D RPB or 2D RoPE so attention has spatial awareness, and apply ICNR initialization to PixelShuffle layers to reduce checkerboard artifacts."
+        commit: "312636b",
+        files: [
+          "src/nigmo_sr/sisr/archs/blindsr_unet/attention.py",
+          "src/nigmo_sr/sisr/archs/blindsr_unet/layers.py",
+          "src/nigmo_sr/sisr/archs/blindsr_unet/model.py",
+          "src/nigmo_sr/sisr/archs/factory.py",
+          "src/nigmo_sr/sisr/train/args.py"
+        ],
+        desc: "Added opt-in --use_shifted_window (alternating Swin SW-MSA with cyclic boundary mask), --use_rpb (2D relative positional bias table, auto-detected from raw state dicts), and --icnr_init (checkerboard-free PixelShuffle init) while keeping legacy defaults untouched."
       },
       {
         id: "B4-2",
-        status: "todo",
-        title: "PropVSRNet / VSRNet: Multi-scale pyramid flow (or SPyNet) + global bicubic skip",
+        status: "done",
+        title: "PropVSRNet / VSRNet: Multi-scale pyramid flow + global bicubic skip",
         arch: ["PropVSRNet", "VSRNet"],
         compat: "opt-in",
-        files: ["src/nigmo_sr/vsr/archs/propvsr/", "src/nigmo_sr/vsr/archs/vsrnet/"],
-        desc: "Replace the 9x9 / 7x7 single-scale CNN flow with an opt-in 3-level coarse-to-fine pyramid (or frozen/low-LR SPyNet) to track motions >4px, plus an opt-in global bicubic residual skip (base + out)."
+        commit: "140b2b2",
+        files: [
+          "src/nigmo_sr/vsr/archs/propvsr/lr_flow.py",
+          "src/nigmo_sr/vsr/archs/propvsr/model.py",
+          "src/nigmo_sr/vsr/archs/vsrnet/align.py",
+          "src/nigmo_sr/vsr/archs/vsrnet/model.py",
+          "src/nigmo_sr/vsr/archs/__init__.py",
+          "src/nigmo_sr/vsr/inference/sliding.py"
+        ],
+        desc: "Added PyramidLRFlow and PyramidOffsetAlign (3-level coarse-to-fine pixel-space estimators tracking large motion >4px, --flow_type pyramid) and opt-in --global_residual bicubic skip connection across both forward() and streaming inference, with raw state-dict auto-detection."
       },
       {
         id: "B4-3",
-        status: "todo",
+        status: "done",
         title: "CausalPostTrunkRefiner: warp-confidence / occlusion & scene-cut gating",
         arch: ["PropVSRNet"],
         compat: "opt-in",
-        files: ["src/nigmo_sr/vsr/archs/propvsr/refiner.py", "src/nigmo_sr/vsr/archs/propvsr/model.py"],
-        desc: "Feed warped-RGB error or forward-backward flow consistency into the refiner gate (and support hard state reset on scene cuts) so disocclusions and hard cuts don't ghost from the previous frame."
+        commit: "140b2b2",
+        files: [
+          "src/nigmo_sr/vsr/archs/propvsr/refiner.py",
+          "src/nigmo_sr/vsr/archs/propvsr/model.py",
+          "src/nigmo_sr/vsr/inference/sliding.py",
+          "src/nigmo_sr/vsr/train/args.py",
+          "src/nigmo_sr/vsr/train/gan.py"
+        ],
+        desc: "Added opt-in --causal_occlusion: computes soft warp-confidence from warped LR RGB error plus hard scene-cut reset (scene_cut_thresh=0.35), feeds confidence into in_conv, and multiplicatively gates residual corrections so disocclusions and cuts never ghost."
       },
       {
         id: "B4-4",
-        status: "todo",
+        status: "done",
         title: "Add Spectral-Norm U-Net Discriminator (Real-ESRGAN style)",
         arch: ["Pipeline"],
         compat: "opt-in",
-        files: ["src/nigmo_sr/discriminators/"],
-        desc: "Provide a per-pixel UNetDiscriminatorSN option alongside PatchDiscriminator for sharper, more consistent line art and fine texture feedback during GAN training."
+        commit: "6450bb5",
+        files: [
+          "src/nigmo_sr/discriminators/unet.py",
+          "src/nigmo_sr/discriminators/__init__.py",
+          "src/nigmo_sr/sisr/train/args.py",
+          "src/nigmo_sr/sisr/train/gan_hronly.py",
+          "src/nigmo_sr/sisr/train/gan_paired.py",
+          "src/nigmo_sr/vsr/train/args.py",
+          "src/nigmo_sr/vsr/train/gan.py",
+          "src/nigmo_sr/vsr/train/basicvsrpp.py"
+        ],
+        desc: "Added UNetDiscriminatorSN and build_discriminator() (--D_type unet, default patch) across all SISR and VSR GAN trainers for full-resolution per-pixel real/fake feedback and multi-scale feature matching on arbitrary spatial sizes."
       }
     ]
   },
@@ -558,7 +590,7 @@ const BLOCKS = [
     title: "Block 5 — Candidate New Architectures (Proposals)",
     subtitle: "Modern SISR & VSR model families to evaluate and add based on target workload",
     desc: "Whole new architectures worth considering once existing models and pipelines are tuned. Pick whichever best fits your speed vs quality target.",
-    open: false,
+    open: true,
     items: [
       {
         id: "B5-1",
