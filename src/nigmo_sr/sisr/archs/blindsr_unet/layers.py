@@ -74,11 +74,29 @@ class Downsample(nn.Module):
         return self.op(x)
 
 
+def icnr_init_(conv: nn.Conv2d, scale: int = 2) -> None:
+    """ICNR initialization for PixelShuffle convs (suppresses checkerboard artifacts at init)."""
+    out_ch, in_ch, kh, kw = conv.weight.shape
+    sub_ch = out_ch // (scale * scale)
+    if sub_ch * scale * scale != out_ch:
+        return
+    sub = torch.empty(sub_ch, in_ch, kh, kw, dtype=conv.weight.dtype, device=conv.weight.device)
+    nn.init.kaiming_normal_(sub, nonlinearity="relu")
+    sub = sub.repeat_interleave(scale * scale, dim=0)
+    with torch.no_grad():
+        conv.weight.copy_(sub)
+        if conv.bias is not None:
+            conv.bias.zero_()
+
+
 class UpsampleFuse(nn.Module):
-    def __init__(self, in_ch, skip_ch, out_ch):
+    def __init__(self, in_ch, skip_ch, out_ch, icnr: bool = False):
         super().__init__()
+        up_conv = nn.Conv2d(in_ch, out_ch * 4, 3, 1, 1)
+        if icnr:
+            icnr_init_(up_conv, scale=2)
         self.up = nn.Sequential(
-            nn.Conv2d(in_ch, out_ch * 4, 3, 1, 1),
+            up_conv,
             nn.PixelShuffle(2),
             nn.GELU(),
         )

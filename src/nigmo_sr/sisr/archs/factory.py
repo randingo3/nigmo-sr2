@@ -30,6 +30,9 @@ def unet_config_from_args(args) -> Dict[str, Any]:
     cfg["expansion"] = float(getattr(args, "expansion", 2.0) or 2.0)
     cfg["dw_kernel_size"] = int(getattr(args, "dw_kernel_size", 5) or 5)
     cfg["upsample_mode"] = getattr(args, "upsample_mode", "pixelshuffle")
+    cfg["use_rpb"] = bool(getattr(args, "use_rpb", False))
+    cfg["use_shifted_window"] = bool(getattr(args, "use_shifted_window", False))
+    cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
     return cfg
 
 
@@ -82,6 +85,8 @@ def build_generator(cfg: Dict[str, Any]) -> torch.nn.Module:
             attn_every=cfg["attn_every"],
             dropout=cfg.get("dropout", 0.0),
             upsample_mode=cfg["upsample_mode"],
+            use_rpb=bool(cfg.get("use_rpb", False)),
+            use_shifted_window=bool(cfg.get("use_shifted_window", False)),
         )
     raise ValueError(f"Unknown SISR arch: {arch!r}")
 
@@ -192,6 +197,15 @@ def infer_unet_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
         # Interp heads carry no scale information; x2 was the only one trained.
         cfg["upsample_mode"] = "interp"
         cfg["scale"] = 2 if ("out_scale" in sd and "sr_head.2.weight" in sd) else 1
+
+    if any(".attn.relative_position_bias_table" in k for k in sd):
+        cfg["use_rpb"] = True
+        for k, v in sd.items():
+            if ".attn.relative_position_bias_table" in k:
+                ws_from_rpb = (int(round(v.shape[0] ** 0.5)) + 1) // 2
+                cfg["attn_window"] = ws_from_rpb
+                cfg["attn_heads"] = int(v.shape[1])
+                break
 
     matched_preset = None
     for name, p in PRESETS.items():

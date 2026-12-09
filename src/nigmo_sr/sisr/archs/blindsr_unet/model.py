@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from .attention import AttnBottleneck
 from .degradation_encoder import DegradationEncoder
-from .layers import CondStage, Downsample, UpsampleFuse
+from .layers import CondStage, Downsample, UpsampleFuse, icnr_init_
 
 
 class BlindSRUNet(nn.Module):
@@ -29,6 +29,9 @@ class BlindSRUNet(nn.Module):
         attn_every=2,
         dropout=0.0,
         upsample_mode="pixelshuffle",
+        use_rpb=False,
+        use_shifted_window=False,
+        icnr_init=False,
     ):
         super().__init__()
         if scale not in (1, 2, 4):
@@ -37,12 +40,15 @@ class BlindSRUNet(nn.Module):
             raise ValueError("Expected ch_mults len=3, enc_depths len=3, dec_depths len=2")
         self.scale = scale
         self.upsample_mode = upsample_mode
+        self.use_rpb = bool(use_rpb)
+        self.use_shifted_window = bool(use_shifted_window)
         self._arch = dict(
             name="blindsr_unet", scale=scale, in_ch=in_ch, out_ch=out_ch, base_ch=base_ch,
             ch_mults=list(ch_mults), enc_depths=list(enc_depths), bottleneck_depth=bottleneck_depth,
             dec_depths=list(dec_depths), cond_dim=cond_dim, expansion=expansion,
             dw_kernel_size=dw_kernel_size, attn_heads=attn_heads, attn_window=attn_window,
             attn_every=attn_every, dropout=dropout, upsample_mode=upsample_mode,
+            use_rpb=self.use_rpb, use_shifted_window=self.use_shifted_window,
         )
 
         dims = [base_ch * m for m in ch_mults]
@@ -65,11 +71,13 @@ class BlindSRUNet(nn.Module):
             num_heads=attn_heads, window_size=attn_window,
             expansion=expansion, dw_kernel_size=dw_kernel_size,
             dropout=dropout, attn_every=attn_every,
+            use_shifted_window=self.use_shifted_window,
+            use_rpb=self.use_rpb,
         )
 
-        self.up2 = UpsampleFuse(dims[2], dims[1], dims[1])
+        self.up2 = UpsampleFuse(dims[2], dims[1], dims[1], icnr=icnr_init)
         self.dec2 = CondStage(dims[1], dec_depths[0], cond_dim, expansion, dw_kernel_size, dropout)
-        self.up1 = UpsampleFuse(dims[1], dims[0], dims[0])
+        self.up1 = UpsampleFuse(dims[1], dims[0], dims[0], icnr=icnr_init)
         self.dec1 = CondStage(dims[0], dec_depths[1], cond_dim, expansion, dw_kernel_size, dropout)
 
         self.pre_out = nn.Sequential(
@@ -83,7 +91,10 @@ class BlindSRUNet(nn.Module):
             layers = []
             cur = dims[0]
             for _ in range(int(math.log2(scale))):
-                layers += [nn.Conv2d(cur, cur * 4, 3, 1, 1), nn.PixelShuffle(2), nn.GELU()]
+                ps_conv = nn.Conv2d(cur, cur * 4, 3, 1, 1)
+                if icnr_init:
+                    icnr_init_(ps_conv, scale=2)
+                layers += [ps_conv, nn.PixelShuffle(2), nn.GELU()]
             layers += [nn.Conv2d(cur, out_ch, 3, 1, 1)]
             self.sr_head = nn.Sequential(*layers)
         elif upsample_mode == "interp":
