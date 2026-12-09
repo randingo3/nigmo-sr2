@@ -122,4 +122,4 @@ def test_stack_only_is_deterministic_and_trainable():
     frames = [torch.rand(1, 3, 16, 16) for _ in range(3)]
     with torch.no_grad():
         assert torch.equal(m(frames), m(frames))
-        assert torch.allclose(m.forward_from_feats([m.feat(f) for f in frames]), m(frames))
+        assert torch.allclose(m.forward_from_feats([m.feat(f) for f in frames]), m(frames), atol=1e-6)

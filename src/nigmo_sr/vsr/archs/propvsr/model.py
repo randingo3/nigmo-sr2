@@ -117,37 +117,36 @@ class PropVSRNet(nn.Module):
         assert K % 2 == 1
         c = K // 2
 
-        feats = [self.feat(x) for x in lr_stack]
+        B = lr_stack[0].size(0)
+        feats = list(self.feat(torch.cat(lr_stack, dim=0)).split(B, dim=0))
 
         aux = {}
         # Reuse one sampling grid for every warp in this fixed-size window.
         base_grid = make_base_grid(feats[0])
 
-        # forward propagation
+        # forward propagation: 0 -> ... -> center only (frames past center are unused)
         h = torch.zeros_like(feats[0])
-        h_fwd = []
         fwd_flows = [None] * K
-        for t in range(K):
+        for t in range(c + 1):
             if t > 0:
                 f = self.flow(lr_stack[t - 1], lr_stack[t])
                 fwd_flows[t] = f
                 h = self._warp_feat(h, f, base_grid)
             h = self.fuse_fwd(torch.cat([feats[t], h], dim=1))
-            h_fwd.append(h)
+        h_fwd_c = h
 
-        # backward propagation
+        # backward propagation: K-1 -> ... -> center only
         h = torch.zeros_like(feats[0])
-        h_bwd = [None] * K
         bwd_flows = [None] * K
-        for t in range(K - 1, -1, -1):
+        for t in range(K - 1, c - 1, -1):
             if t < K - 1:
                 f = self.flow(lr_stack[t + 1], lr_stack[t])
                 bwd_flows[t] = f
                 h = self._warp_feat(h, f, base_grid)
             h = self.fuse_bwd(torch.cat([feats[t], h], dim=1))
-            h_bwd[t] = h
+        h_bwd_c = h
 
-        fused = self.fuse_center(torch.cat([feats[c], h_fwd[c], h_bwd[c]], dim=1))
+        fused = self.fuse_center(torch.cat([feats[c], h_fwd_c, h_bwd_c], dim=1))
 
         out_feat = self.trunk(fused) + fused
         recon_feat = self.ups(out_feat)
@@ -235,8 +234,13 @@ class PropVSRNet(nn.Module):
     def infer_sequence(self, lr_seq: List[torch.Tensor], T=5):
         K = len(lr_seq); r = T // 2
         def mirror(i):
-            if i < 0: return -i
-            if i >= K: return 2*K - i - 2
+            if K == 1:
+                return 0
+            while i < 0 or i >= K:
+                if i < 0:
+                    i = -i
+                if i >= K:
+                    i = 2 * K - i - 2
             return i
         outputs = []
         post_state = None

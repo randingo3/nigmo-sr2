@@ -13,6 +13,8 @@ class VSRNet(nn.Module):
     def __init__(self, scale=2, n_feats=64, n_resblocks=40, align_feats=64, temporal_mode='offset_attn', T=5, lr_train_crop=64):
         super().__init__()
         assert T % 2 == 1
+        # ``align_feats`` and ``lr_train_crop`` are retained for CLI/checkpoint
+        # config compatibility; OffsetAlign uses ``n_feats`` and pixel offsets.
         self.scale = scale; self.T = T; self.temporal_mode = temporal_mode
         self._arch = dict(name="vsrnet", scale=scale, n_feats=n_feats, n_resblocks=n_resblocks,
                           align_feats=align_feats, temporal_mode=temporal_mode, T=T,
@@ -34,7 +36,8 @@ class VSRNet(nn.Module):
     def forward(self, lr_stack: list, return_aux: bool=False):
         K = len(lr_stack); assert K % 2 == 1
         c = K // 2
-        feats = [self.feat(x) for x in lr_stack]
+        B = lr_stack[0].size(0)
+        feats = list(self.feat(torch.cat(lr_stack, dim=0)).split(B, dim=0))
         ref = feats[c]
         aux = {}
         if self.temporal_mode == 'offset_attn':
@@ -83,8 +86,13 @@ class VSRNet(nn.Module):
     def infer_sequence(self, lr_seq: List[torch.Tensor], T=5):
         K = len(lr_seq); r = T // 2
         def mirror(i):
-            if i < 0: return -i
-            if i >= K: return 2*K - i - 2
+            if K == 1:
+                return 0
+            while i < 0 or i >= K:
+                if i < 0:
+                    i = -i
+                if i >= K:
+                    i = 2 * K - i - 2
             return i
         outputs = []
         for t in range(K):
