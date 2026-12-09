@@ -10,8 +10,8 @@ scale: 2
 hr_crop: 256
 crop_mode: random
 batch_size: 8
-steps: 12000
-num_workers: 4
+steps: 6000
+num_workers: 6
 use_rpb: true
 use_shifted_window: true
 icnr_init: true
@@ -29,7 +29,7 @@ perceptual_variant: vgg54
 freq_cutoff: 0.25
 adv_weight: 0.005
 fm_weight: 10.0
-adv_warmup: 1500
+adv_warmup: 1000
 degrade_pad_hr: 12
 lr_degrade_prob: 0.95
 color_jitter_prob: 0.3
