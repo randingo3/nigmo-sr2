@@ -63,7 +63,8 @@ class BlindSRUNet(nn.Module):
         self.bottleneck = AttnBottleneck(
             dims[2], bottleneck_depth, cond_dim,
             num_heads=attn_heads, window_size=attn_window,
-            expansion=expansion, dropout=dropout, attn_every=attn_every,
+            expansion=expansion, dw_kernel_size=dw_kernel_size,
+            dropout=dropout, attn_every=attn_every,
         )
 
         self.up2 = UpsampleFuse(dims[2], dims[1], dims[1])
@@ -99,8 +100,11 @@ class BlindSRUNet(nn.Module):
     def arch_config(self):
         return dict(self._arch)
 
-    def forward(self, x):
-        cond = self.deg_encoder(x)
+    def forward(self, x, cond=None):
+        if cond is None:
+            cond = self.deg_encoder(x)
+        elif cond.size(0) == 1 and x.size(0) > 1:
+            cond = cond.expand(x.size(0), -1)
         x0 = self.stem(x)
         s1 = self.enc1(x0, cond)
         s2 = self.enc2(self.down1(s1), cond)

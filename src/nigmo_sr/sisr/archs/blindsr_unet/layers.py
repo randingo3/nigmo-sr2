@@ -12,10 +12,16 @@ class LayerNorm2d(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        mean = x.mean(dim=1, keepdim=True)
-        var = (x - mean).pow(2).mean(dim=1, keepdim=True)
-        x = (x - mean) / torch.sqrt(var + self.eps)
-        return x * self.weight + self.bias
+        # Fused per-pixel channel LayerNorm (accumulates stats in fp32 under AMP).
+        c = x.shape[1]
+        y = F.layer_norm(
+            x.permute(0, 2, 3, 1),
+            (c,),
+            self.weight.view(c),
+            self.bias.view(c),
+            self.eps,
+        )
+        return y.permute(0, 3, 1, 2)
 
 
 class FiLM(nn.Module):
