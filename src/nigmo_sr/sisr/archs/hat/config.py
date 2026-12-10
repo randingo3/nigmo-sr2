@@ -1,0 +1,48 @@
+"""HAT (Hybrid Attention Transformer, CVPR 2023) presets."""
+
+HAT_PRESETS = {
+    "tiny": dict(
+        embed_dim=64,
+        depths=(4, 4, 4, 4),
+        num_heads=(4, 4, 4, 4),
+        window_size=8,
+        mlp_ratio=2.0,
+        overlap_ratio=0.5,
+        compress_ratio=3,
+        squeeze_factor=16,
+        cab_scale=0.01,
+    ),
+    "small": dict(
+        embed_dim=96,
+        depths=(6, 6, 6, 6),
+        num_heads=(6, 6, 6, 6),
+        window_size=8,
+        mlp_ratio=2.0,
+        overlap_ratio=0.5,
+        compress_ratio=3,
+        squeeze_factor=24,
+        cab_scale=0.01,
+    ),
+    "large": dict(
+        embed_dim=144,
+        depths=(6, 6, 6, 6, 6, 6),
+        num_heads=(6, 6, 6, 6, 6, 6),
+        window_size=8,
+        mlp_ratio=2.0,
+        overlap_ratio=0.5,
+        compress_ratio=3,
+        squeeze_factor=30,
+        cab_scale=0.01,
+    ),
+    "xl": dict(
+        embed_dim=180,
+        depths=(6, 6, 6, 6, 6, 6),
+        num_heads=(6, 6, 6, 6, 6, 6),
+        window_size=16,
+        mlp_ratio=2.0,
+        overlap_ratio=0.5,
+        compress_ratio=3,
+        squeeze_factor=30,
+        cab_scale=0.01,
+    ),
+}

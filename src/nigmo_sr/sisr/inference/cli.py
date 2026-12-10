@@ -17,7 +17,7 @@ from .runner import RunOptions, run_folder
 
 def _common_args(ap):
     ap.add_argument("--ckpt", type=str, required=True, help="any SISR checkpoint (arch auto-detected)")
-    ap.add_argument("--arch", type=str, default="auto", choices=["auto", "edsr", "blindsr_unet", "plksr"])
+    ap.add_argument("--arch", type=str, default="auto", choices=["auto", "edsr", "blindsr_unet", "plksr", "hat", "dat"])
     ap.add_argument("--batch", type=int, default=1, help="images per forward (same HxW required)")
     ap.add_argument("--tile", type=int, default=0, help="LR tile size (0 = whole image)")
     ap.add_argument("--tile_pad", type=int, default=24, help="LR overlap/padding around each tile")

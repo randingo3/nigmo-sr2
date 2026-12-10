@@ -12,7 +12,9 @@ import torch
 
 from ...common.checkpoint import arch_from_checkpoint, extract_generator_state
 from .blindsr_unet import PRESETS, BlindSRUNet
+from .dat import DAT, DAT_PRESETS
 from .edsr import EDSRLite
+from .hat import HAT, HAT_PRESETS
 from .plksr import PLKSR, PLKSR_PRESETS
 
 _UNET_INT_OVERRIDES = ("base_ch", "bottleneck_depth", "cond_dim", "attn_heads", "attn_window", "attn_every")
@@ -57,8 +59,37 @@ def plksr_config_from_args(args) -> Dict[str, Any]:
     return cfg
 
 
+def hat_config_from_args(args) -> Dict[str, Any]:
+    """HAT preset values, overridden by any non-zero CLI value."""
+    preset = getattr(args, "model_preset", "large")
+    cfg = dict(HAT_PRESETS.get(preset, HAT_PRESETS["large"]))
+    if getattr(args, "embed_dim", 0):
+        cfg["embed_dim"] = int(args.embed_dim)
+    if getattr(args, "window_size", 0):
+        cfg["window_size"] = int(args.window_size)
+    if getattr(args, "overlap_ratio", 0.0):
+        cfg["overlap_ratio"] = float(args.overlap_ratio)
+    cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
+    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False))
+    return cfg
+
+
+def dat_config_from_args(args) -> Dict[str, Any]:
+    """DAT preset values, overridden by any non-zero CLI value."""
+    preset = getattr(args, "model_preset", "large")
+    cfg = dict(DAT_PRESETS.get(preset, DAT_PRESETS["large"]))
+    if getattr(args, "embed_dim", 0):
+        cfg["embed_dim"] = int(args.embed_dim)
+    sh = int(getattr(args, "split_h", 0) or cfg["split_size"][0])
+    sw = int(getattr(args, "split_w", 0) or cfg["split_size"][1])
+    cfg["split_size"] = (sh, sw)
+    cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
+    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False))
+    return cfg
+
+
 def make_generator(args):
-    """Generator for ``--arch edsr|blindsr_unet|plksr`` (+ the matching size flags)."""
+    """Generator for ``--arch edsr|blindsr_unet|plksr|hat|dat`` (+ the matching size flags)."""
     arch = getattr(args, "arch", "edsr")
     if arch == "edsr":
         return EDSRLite(
@@ -71,6 +102,10 @@ def make_generator(args):
         )
     if arch == "plksr":
         return PLKSR(scale=args.scale, in_ch=3, out_ch=3, **plksr_config_from_args(args))
+    if arch == "hat":
+        return HAT(scale=args.scale, in_ch=3, out_ch=3, **hat_config_from_args(args))
+    if arch == "dat":
+        return DAT(scale=args.scale, in_ch=3, out_ch=3, **dat_config_from_args(args))
     if arch != "blindsr_unet":
         raise ValueError(f"Unknown arch: {arch}")
     return BlindSRUNet(scale=args.scale, in_ch=3, out_ch=3, **unet_config_from_args(args))
@@ -122,6 +157,34 @@ def build_generator(cfg: Dict[str, Any]) -> torch.nn.Module:
             split_ratio=cfg["split_ratio"],
             ccm_ratio=cfg.get("ccm_ratio", 2.0),
             use_ea=bool(cfg.get("use_ea", True)),
+            global_residual=bool(cfg.get("global_residual", True)),
+        )
+    if arch == "hat":
+        return HAT(
+            scale=cfg["scale"],
+            in_ch=cfg.get("in_ch", 3),
+            out_ch=cfg.get("out_ch", 3),
+            embed_dim=cfg["embed_dim"],
+            depths=tuple(cfg["depths"]),
+            num_heads=tuple(cfg["num_heads"]),
+            window_size=cfg["window_size"],
+            mlp_ratio=cfg.get("mlp_ratio", 2.0),
+            overlap_ratio=cfg.get("overlap_ratio", 0.5),
+            compress_ratio=cfg.get("compress_ratio", 3),
+            squeeze_factor=cfg.get("squeeze_factor", 30),
+            cab_scale=cfg.get("cab_scale", 0.01),
+            global_residual=bool(cfg.get("global_residual", True)),
+        )
+    if arch == "dat":
+        return DAT(
+            scale=cfg["scale"],
+            in_ch=cfg.get("in_ch", 3),
+            out_ch=cfg.get("out_ch", 3),
+            embed_dim=cfg["embed_dim"],
+            depths=tuple(cfg["depths"]),
+            num_heads=tuple(cfg["num_heads"]),
+            split_size=tuple(cfg["split_size"]),
+            expansion_factor=cfg.get("expansion_factor", 2.0),
             global_residual=bool(cfg.get("global_residual", True)),
         )
     raise ValueError(f"Unknown SISR arch: {arch!r}")
@@ -296,7 +359,104 @@ def infer_plksr_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
     )
 
 
+def _infer_transformer_groups(sd: Dict[str, torch.Tensor]):
+    group_ids = sorted({
+        int(k.split(".")[1])
+        for k in sd.keys()
+        if k.startswith("groups.") and len(k.split(".")) > 2 and k.split(".")[1].isdigit()
+    })
+    depths = []
+    for g in group_ids:
+        pref = f"groups.{g}.blocks."
+        b_ids = {
+            int(k.split(".")[3])
+            for k in sd.keys()
+            if k.startswith(pref) and len(k.split(".")) > 4 and k.split(".")[3].isdigit()
+        }
+        depths.append((max(b_ids) + 1) if b_ids else 0)
+    up_convs = sorted({
+        int(k.split(".")[1])
+        for k in sd.keys()
+        if k.startswith("upsample.") and k.endswith(".weight")
+    })
+    scale = 2 ** len(up_convs)
+    return group_ids, depths, scale
+
+
+def infer_hat_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
+    embed_dim = int(sd["conv_first.weight"].shape[0])
+    in_ch = int(sd["conv_first.weight"].shape[1])
+    out_ch = int(sd["conv_last.weight"].shape[0])
+    group_ids, depths, scale = _infer_transformer_groups(sd)
+
+    num_heads = []
+    window_size = 8
+    overlap_ratio = 0.5
+    for g in group_ids:
+        rpb = sd[f"groups.{g}.blocks.0.attn.relative_position_bias_table"]
+        num_heads.append(int(rpb.shape[1]))
+        if g == group_ids[0]:
+            window_size = (int(round(rpb.shape[0] ** 0.5)) + 1) // 2
+            ocab_rpb = sd[f"groups.{g}.overlap_attn.relative_position_bias_table"]
+            span_o = int(round(ocab_rpb.shape[0] ** 0.5))
+            ws_o = span_o - window_size + 1
+            overlap_ratio = float(ws_o - window_size) / float(window_size)
+
+    mlp_hidden = int(sd["groups.0.blocks.0.mlp.fc1.weight"].shape[0])
+    cab_mid = int(sd["groups.0.blocks.0.conv_block.cab.0.weight"].shape[0])
+    se_mid = int(sd["groups.0.blocks.0.conv_block.cab.3.net.1.weight"].shape[0])
+    return dict(
+        arch="hat",
+        scale=scale,
+        in_ch=in_ch,
+        out_ch=out_ch,
+        embed_dim=embed_dim,
+        depths=depths,
+        num_heads=num_heads,
+        window_size=window_size,
+        mlp_ratio=float(mlp_hidden) / float(embed_dim),
+        overlap_ratio=overlap_ratio,
+        compress_ratio=max(1, int(round(embed_dim / max(1, cab_mid)))),
+        squeeze_factor=max(1, int(round(embed_dim / max(1, se_mid)))),
+        cab_scale=0.01,
+        global_residual=True,
+    )
+
+
+def infer_dat_from_state(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
+    embed_dim = int(sd["conv_first.weight"].shape[0])
+    in_ch = int(sd["conv_first.weight"].shape[1])
+    out_ch = int(sd["conv_last.weight"].shape[0])
+    group_ids, depths, scale = _infer_transformer_groups(sd)
+
+    num_heads = []
+    for g in group_ids:
+        temp_key = f"groups.{g}.blocks.1.attn.temperature"
+        if temp_key in sd:
+            num_heads.append(int(sd[temp_key].shape[0]))
+        else:
+            num_heads.append(4)
+    ffn_hidden = int(sd["groups.0.blocks.0.ffn.fc1.weight"].shape[0])
+    split_size = (8, 32) if embed_dim >= 144 else (8, 16)
+    return dict(
+        arch="dat",
+        scale=scale,
+        in_ch=in_ch,
+        out_ch=out_ch,
+        embed_dim=embed_dim,
+        depths=depths,
+        num_heads=num_heads,
+        split_size=list(split_size),
+        expansion_factor=float(ffn_hidden) / float(embed_dim),
+        global_residual=True,
+    )
+
+
 def infer_arch_and_config(sd: Dict[str, torch.Tensor]) -> Dict[str, Any]:
+    if any(k.startswith("groups.") and ".overlap_attn." in k for k in sd.keys()):
+        return infer_hat_from_state(sd)
+    if any(k.startswith("groups.") and ".attn.lepe_h." in k for k in sd.keys()):
+        return infer_dat_from_state(sd)
     if any(k.startswith("blocks.") and ".lk.conv.weight" in k for k in sd.keys()):
         return infer_plksr_from_state(sd)
     if any(k.startswith("deg_encoder.") for k in sd.keys()) or "stem.0.weight" in sd:

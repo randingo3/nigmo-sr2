@@ -16,6 +16,12 @@ def load_generator(ckpt_path: str, device: str, force_arch: str = "auto"):
     elif arch == "plksr":
         print(f"Loaded PLKSR | scale x{scale}, dim {cfg['dim']}, blocks {cfg['n_blocks']}, "
               f"k {cfg['kernel_size']}, split {cfg['split_ratio']}, ea {cfg.get('use_ea', True)}")
+    elif arch == "hat":
+        print(f"Loaded HAT | scale x{scale}, dim {cfg['embed_dim']}, depths {cfg['depths']}, "
+              f"heads {cfg['num_heads']}, win {cfg['window_size']}, overlap {cfg.get('overlap_ratio', 0.5)}")
+    elif arch == "dat":
+        print(f"Loaded DAT | scale x{scale}, dim {cfg['embed_dim']}, depths {cfg['depths']}, "
+              f"heads {cfg['num_heads']}, split {cfg['split_size']}")
     else:
         preset = f"preset {cfg['model_preset']}, " if "model_preset" in cfg else ""
         print(f"Loaded BlindSRUNet | scale x{scale}, {preset}"

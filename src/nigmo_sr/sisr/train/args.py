@@ -29,14 +29,14 @@ def add_experiment_args(ap, *, steps=40000, batch_size=16, hr_crop=256, scale=2,
 
 def add_arch_args(ap, *, arch="edsr", n_resblocks=115, n_feats=64, model_preset="large"):
     g = ap.add_argument_group("generator")
-    g.add_argument("--arch", type=str, default=arch, choices=["edsr", "blindsr_unet", "plksr"])
+    g.add_argument("--arch", type=str, default=arch, choices=["edsr", "blindsr_unet", "plksr", "hat", "dat"])
     g.add_argument("--n_feats", type=int, default=n_feats, help="EDSR only")
     g.add_argument("--n_resblocks", type=int, default=n_resblocks, help="EDSR only")
     g.add_argument("--kernelsize", type=int, default=3, help="EDSR head kernel size")
     g.add_argument("--global_residual", action="store_true", help="EDSR only: add bicubic skip connection")
     g.add_argument("--upsample_act", action="store_true", help="EDSR only: ReLU after each PixelShuffle stage")
     g.add_argument("--model_preset", type=str, default=model_preset, choices=["tiny", "small", "large", "xl"],
-                   help="Size preset for blindsr_unet / plksr")
+                   help="Size preset for blindsr_unet / plksr / hat / dat")
     g.add_argument("--base_ch", type=int, default=0, help="override preset base channels for blindsr_unet")
     g.add_argument("--bottleneck_depth", type=int, default=0, help="override preset bottleneck depth")
     g.add_argument("--cond_dim", type=int, default=0, help="override preset degradation embedding dim")
@@ -49,13 +49,19 @@ def add_arch_args(ap, *, arch="edsr", n_resblocks=115, n_feats=64, model_preset=
     g.add_argument("--upsample_mode", type=str, default="pixelshuffle", choices=["pixelshuffle", "interp"])
     g.add_argument("--use_rpb", action="store_true", help="BlindSR UNet: 2D relative positional bias in window attention")
     g.add_argument("--use_shifted_window", action="store_true", help="BlindSR UNet: alternating shifted-window attention (SW-MSA)")
-    g.add_argument("--icnr_init", action="store_true", help="ICNR initialization for PixelShuffle layers (blindsr_unet / plksr)")
+    g.add_argument("--icnr_init", action="store_true", help="ICNR initialization for PixelShuffle layers")
     g.add_argument("--plk_dim", type=int, default=0, help="PLKSR: override preset channel width")
     g.add_argument("--plk_n_blocks", type=int, default=0, help="PLKSR: override preset block count")
     g.add_argument("--plk_kernel_size", type=int, default=0, help="PLKSR: override large-kernel size (odd)")
     g.add_argument("--plk_split_ratio", type=float, default=0.0, help="PLKSR: override partial large-kernel channel fraction")
     g.add_argument("--plk_ccm_ratio", type=float, default=0.0, help="PLKSR: override DCM expansion ratio")
     g.add_argument("--plk_no_ea", action="store_true", help="PLKSR: disable element-wise attention gating")
+    g.add_argument("--embed_dim", type=int, default=0, help="HAT / DAT: override preset embed_dim")
+    g.add_argument("--window_size", type=int, default=0, help="HAT: override preset window_size")
+    g.add_argument("--overlap_ratio", type=float, default=0.0, help="HAT: override OCAB overlap_ratio")
+    g.add_argument("--split_h", type=int, default=0, help="DAT: override rectangular spatial split height")
+    g.add_argument("--split_w", type=int, default=0, help="DAT: override rectangular spatial split width")
+    g.add_argument("--use_checkpoint", action="store_true", help="HAT / DAT: enable activation gradient checkpointing per group")
     return g
 
 

@@ -13,6 +13,8 @@ TRAINERS = {
     "sisr/blindsr_unet_hronly.yaml": "nigmo_sr.sisr.train.gan_hronly",
     "sisr/blindsr_unet_v2_large_augtest4.yaml": "nigmo_sr.sisr.train.gan_hronly",
     "sisr/plksr_xl_augtest4.yaml": "nigmo_sr.sisr.train.gan_hronly",
+    "sisr/hat_large_augtest4.yaml": "nigmo_sr.sisr.train.gan_hronly",
+    "sisr/dat_large_augtest4.yaml": "nigmo_sr.sisr.train.gan_hronly",
     "vsr/vsrnet_offset_attn_gan.yaml": "nigmo_sr.vsr.train.gan",
     "vsr/propvsr_causal_gan.yaml": "nigmo_sr.vsr.train.gan",
     "vsr/basicvsrpp_x2.yaml": "nigmo_sr.vsr.train.basicvsrpp",

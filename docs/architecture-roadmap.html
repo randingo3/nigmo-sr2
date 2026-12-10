@@ -611,12 +611,20 @@ const BLOCKS = [
       },
       {
         id: "B5-2",
-        status: "proposal",
-        title: "High-Quality Blind SISR: NAFNet-SR / HAT / DAT",
+        status: "done",
+        title: "High-Quality Blind SISR: HAT & DAT Transformers",
         arch: ["Pipeline"],
         compat: "new-arch",
-        files: ["src/nigmo_sr/sisr/archs/"],
-        desc: "Top non-diffusion SISR backbones. NAFNet-SR is a direct, faster evolution of BlindSRUNet's gated DW blocks; HAT/DAT pair channel + overlapping/shifted window attention for maximum restoration fidelity."
+        files: [
+          "src/nigmo_sr/sisr/archs/hat/",
+          "src/nigmo_sr/sisr/archs/dat/",
+          "src/nigmo_sr/sisr/archs/factory.py",
+          "src/nigmo_sr/sisr/train/args.py",
+          "src/nigmo_sr/sisr/inference/loader.py",
+          "src/nigmo_sr/sisr/inference/cli.py",
+          "tests/test_hat_dat.py"
+        ],
+        desc: "Implemented HAT (CVPR 2023: parallel W-MSA/SW-MSA + CAB + Overlapping Cross-Attention OCAB per RHAG) and DAT (ICCV 2023: alternating dual-axis rectangular spatial window attention + global transposed channel attention + AIM + SGFN), both with SDPA, arbitrary-size padding, opt-in gradient checkpointing, ICNR PixelShuffle, 4 presets, and auto-detection."
       },
       {
         id: "B5-3",
