@@ -1,5 +1,5 @@
 @echo off
-title DAT (large) 100k — augtest4-dat-large-unetd
+title DAT (large) 100k - augtest4-dat-large-unetd
 cd /d S:\_upscaling\nigmo-sr
 
 echo ============================================================================
