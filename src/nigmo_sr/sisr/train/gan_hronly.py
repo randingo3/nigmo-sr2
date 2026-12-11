@@ -106,63 +106,68 @@ def main(argv=None):
     step = start_step
     t0 = time.time()
     ckpt_counter = 0
-    while step < args.steps:
-        for lr_img, hr_img in train_dl:
-            step += 1
-            lr_img = lr_img.to(device, non_blocking=True)
-            hr_img = hr_img.to(device, non_blocking=True)
+    interrupted = False
+    try:
+        while step < args.steps:
+            for lr_img, hr_img in train_dl:
+                step += 1
+                lr_img = lr_img.to(device, non_blocking=True)
+                hr_img = hr_img.to(device, non_blocking=True)
 
-            # Save the first training batch's LR augs for quick sanity-checking
-            if args.save_lr_augs and step == (start_step + 1):
-                save_lr_aug_batch(lr_img, out_dir=lr_aug_dir, step=step, max_save=args.lr_aug_max_save,
-                                  nrow=args.lr_aug_nrow, upscale_to=hr_img.shape[-2:])
-                log(f"[LR-AUG] saved first batch @ step {step} to {lr_aug_dir}")
-
-            r = gan_step(G, D, lr_img, hr_img, rec_loss, o, step, adv_weight=args.adv_weight,
-                         adv_warmup=args.adv_warmup, fm_weight=args.fm_weight, ema=ema)
-
-            if step % args.log_every == 0:
-                dt = time.time() - t0
-                with torch.no_grad():
-                    train_psnr = psnr(r["fake"].detach().float().clamp(0, 1), hr_img.detach().float()).item()
-                log(f"step {step}/{args.steps} | "
-                    f"G {r['loss_G'].item():.4f} (rec {r['loss_rec'].item():.4f}, adv {r['loss_adv'].item():.4f} "
-                    f"w={r['adv_w']:.1e}, fm {r['loss_fm'].item():.4f}) | D {r['loss_D'].item():.4f} | "
-                    f"trainPSNR {train_psnr:.2f} | "
-                    f"lrG {o.sched_G.get_last_lr()[0]:.2e} lrD {o.sched_D.get_last_lr()[0]:.2e} | "
-                    f"{dt / args.log_every:.3f}s/it")
-                t0 = time.time()
-
-            if step % args.val_every == 0:
-                save_dir = val_dir if step % args.val_save_every == 0 else None
-                eval_G = ema.module if ema is not None else G
-                v_psnr, v_ssim, v_lpips = validate(eval_G, val_dl_clean, device, save_dir=None, step=step,
-                                                   scale=args.scale, max_save=args.val_max_save,
-                                                   lpips_metric=lpips_metric)
-                log(format_val("VAL/clean", step, v_psnr, v_ssim, v_lpips))
-                if val_dl_deg is not None:
-                    vd = validate(eval_G, val_dl_deg, device, save_dir=save_dir, step=step, scale=args.scale,
-                                  max_save=args.val_max_save, lpips_metric=lpips_metric)
-                    log(format_val("VAL/degraded", step, *vd))
-
-                snap = ckpt_path.replace(".pt", f"_{step}_GD.pt")
-                save_gan_state(snap, G, D, o, step, ema=ema, val_psnr=v_psnr, val_ssim=v_ssim, val_lpips=v_lpips)
-                ckpt_counter += 1
-                if args.save_lr_augs and args.lr_aug_save_every_ckpts > 0 \
-                        and ckpt_counter % args.lr_aug_save_every_ckpts == 0:
+                # Save the first training batch's LR augs for quick sanity-checking
+                if args.save_lr_augs and step == (start_step + 1):
                     save_lr_aug_batch(lr_img, out_dir=lr_aug_dir, step=step, max_save=args.lr_aug_max_save,
                                       nrow=args.lr_aug_nrow, upscale_to=hr_img.shape[-2:])
-                    log(f"[LR-AUG] saved batch @ step {step} (every {args.lr_aug_save_every_ckpts} ckpts) to {lr_aug_dir}")
-                log(f"[CKPT] saved step snapshot: {snap}")
+                    log(f"[LR-AUG] saved first batch @ step {step} to {lr_aug_dir}")
 
-            if step >= args.steps:
-                break
+                r = gan_step(G, D, lr_img, hr_img, rec_loss, o, step, adv_weight=args.adv_weight,
+                             adv_warmup=args.adv_warmup, fm_weight=args.fm_weight, ema=ema)
+
+                if step % args.log_every == 0:
+                    dt = time.time() - t0
+                    with torch.no_grad():
+                        train_psnr = psnr(r["fake"].detach().float().clamp(0, 1), hr_img.detach().float()).item()
+                    log(f"step {step}/{args.steps} | "
+                        f"G {r['loss_G'].item():.4f} (rec {r['loss_rec'].item():.4f}, adv {r['loss_adv'].item():.4f} "
+                        f"w={r['adv_w']:.1e}, fm {r['loss_fm'].item():.4f}) | D {r['loss_D'].item():.4f} | "
+                        f"trainPSNR {train_psnr:.2f} | "
+                        f"lrG {o.sched_G.get_last_lr()[0]:.2e} lrD {o.sched_D.get_last_lr()[0]:.2e} | "
+                        f"{dt / args.log_every:.3f}s/it")
+                    t0 = time.time()
+
+                if step % args.val_every == 0:
+                    save_dir = val_dir if step % args.val_save_every == 0 else None
+                    eval_G = ema.module if ema is not None else G
+                    v_psnr, v_ssim, v_lpips = validate(eval_G, val_dl_clean, device, save_dir=None, step=step,
+                                                       scale=args.scale, max_save=args.val_max_save,
+                                                       lpips_metric=lpips_metric)
+                    log(format_val("VAL/clean", step, v_psnr, v_ssim, v_lpips))
+                    if val_dl_deg is not None:
+                        vd = validate(eval_G, val_dl_deg, device, save_dir=save_dir, step=step, scale=args.scale,
+                                      max_save=args.val_max_save, lpips_metric=lpips_metric)
+                        log(format_val("VAL/degraded", step, *vd))
+
+                    snap = ckpt_path.replace(".pt", f"_{step}_GD.pt")
+                    save_gan_state(snap, G, D, o, step, ema=ema, val_psnr=v_psnr, val_ssim=v_ssim, val_lpips=v_lpips)
+                    ckpt_counter += 1
+                    if args.save_lr_augs and args.lr_aug_save_every_ckpts > 0 \
+                            and ckpt_counter % args.lr_aug_save_every_ckpts == 0:
+                        save_lr_aug_batch(lr_img, out_dir=lr_aug_dir, step=step, max_save=args.lr_aug_max_save,
+                                          nrow=args.lr_aug_nrow, upscale_to=hr_img.shape[-2:])
+                        log(f"[LR-AUG] saved batch @ step {step} (every {args.lr_aug_save_every_ckpts} ckpts) to {lr_aug_dir}")
+                    log(f"[CKPT] saved step snapshot: {snap}")
+
+                if step >= args.steps:
+                    break
+    except KeyboardInterrupt:
+        interrupted = True
+        log(f"Interrupted @ step {step} — saving latest checkpoints before exiting...")
 
     save_gan_state(ckpt_path.replace(".pt", "_last_GD.pt"), G, D, o, step, ema=ema)
     save_generator(G, ckpt_path.replace(".pt", "_last_G.pt"))
     if ema is not None:
         save_generator(ema.module, ckpt_path.replace(".pt", "_last_G_ema.pt"))
-    log("Done.")
+    log("Stopped cleanly." if interrupted else "Done.")
 
 
 if __name__ == "__main__":
