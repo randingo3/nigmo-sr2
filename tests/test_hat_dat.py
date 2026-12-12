@@ -107,6 +107,12 @@ def test_hat_and_dat_cli_overrides_and_tiling():
     g_dat = make_generator(a_dat).eval()
     assert g_dat.arch_config()["embed_dim"] == 32 and g_dat.split_size == (4, 8) and g_dat.use_checkpoint is True
 
+    a_dat_no_ckpt = ap.parse_args([
+        "--dataset", "d", "--exp_name", "e", "--arch", "dat", "--model_preset", "tiny",
+        "--use_checkpoint", "--no_checkpoint",
+    ])
+    assert make_generator(a_dat_no_ckpt).use_checkpoint is False
+
     img = torch.rand(3, 30, 34)
     for g in (g_hat, g_dat):
         out = forward_tiled_batched(g, img, device="cpu", scale=2, tile=20, pad=8, tile_batch=2,

@@ -70,7 +70,7 @@ def hat_config_from_args(args) -> Dict[str, Any]:
     if getattr(args, "overlap_ratio", 0.0):
         cfg["overlap_ratio"] = float(args.overlap_ratio)
     cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
-    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False))
+    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False)) and not bool(getattr(args, "no_checkpoint", False))
     return cfg
 
 
@@ -84,7 +84,7 @@ def dat_config_from_args(args) -> Dict[str, Any]:
     sw = int(getattr(args, "split_w", 0) or cfg["split_size"][1])
     cfg["split_size"] = (sh, sw)
     cfg["icnr_init"] = bool(getattr(args, "icnr_init", False))
-    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False))
+    cfg["use_checkpoint"] = bool(getattr(args, "use_checkpoint", False)) and not bool(getattr(args, "no_checkpoint", False))
     return cfg
 
 

@@ -62,6 +62,7 @@ def add_arch_args(ap, *, arch="edsr", n_resblocks=115, n_feats=64, model_preset=
     g.add_argument("--split_h", type=int, default=0, help="DAT: override rectangular spatial split height")
     g.add_argument("--split_w", type=int, default=0, help="DAT: override rectangular spatial split width")
     g.add_argument("--use_checkpoint", action="store_true", help="HAT / DAT: enable activation gradient checkpointing per group")
+    g.add_argument("--no_checkpoint", action="store_true", help="HAT / DAT: disable gradient checkpointing (overrides config YAML)")
     return g
 
 
